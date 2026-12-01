@@ -1499,6 +1499,16 @@ select.form-input {
     border-color: rgba(239, 68, 68, 0.4) !important;
     color: #f87171 !important;
   }
+  &.chip-orange {
+    background: rgba(249, 115, 22, 0.16) !important;
+    border-color: rgba(249, 115, 22, 0.45) !important;
+    color: #fb923c !important;
+  }
+  &.chip-success {
+    background: rgba(34, 197, 94, 0.14) !important;
+    border-color: rgba(34, 197, 94, 0.4) !important;
+    color: #4ade80 !important;
+  }
 }
 
 .order-lookup-box {

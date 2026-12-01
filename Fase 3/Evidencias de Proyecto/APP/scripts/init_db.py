@@ -21,10 +21,11 @@ from app.models.user import User
 from app.models.user_session import UserSession
 from app.models.audit_log import AuditLog
 from app.models.stock_adjustment import InventoryStockAdjustment
+from app.models.sequence import CodeSequence
 from app.models.inventory import ProductInventory
 from app.models.work_order import WorkOrder, WorkOrderItem, WorkOrderPackage
 from app.models.pending_reception import PendingReception
-from app.models.order import Order
+from app.models.order import Order, OrderStatusHistory
 from app.models.order_item import OrderItem
 from app.core.mfa import _get_fernet
 from passlib.context import CryptContext

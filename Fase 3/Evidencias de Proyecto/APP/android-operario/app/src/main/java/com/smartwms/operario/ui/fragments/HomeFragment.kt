@@ -126,6 +126,11 @@ class HomeFragment : Fragment() {
             findNavController().navigate(R.id.chatFragment)
         }
 
+        // Órdenes (ORD-XXXX)
+        binding.btnQuickOrders.setOnClickListener {
+            findNavController().navigate(R.id.ordersFragment)
+        }
+
         // Botón "Continuar Picking" o "Cerrar pedido" en la tarjeta de orden activa
         binding.btnContinuePicking.setOnClickListener {
             if (orderVm.isPickingComplete()) {
@@ -174,7 +179,7 @@ class HomeFragment : Fragment() {
     // ── ORDEN ACTIVA ──────────────────────────────────────────────────────────
 
     private fun renderActiveOrder(order: WorkOrder?) {
-        if (order == null || order.status != "pending") {
+        if (order == null || !order.isActiveForPicking()) {
             binding.layoutNoActiveOrder.visibility = View.VISIBLE
             binding.layoutActiveOrder.visibility = View.GONE
             stopActiveTimer()
@@ -182,8 +187,10 @@ class HomeFragment : Fragment() {
             binding.layoutNoActiveOrder.visibility = View.GONE
             binding.layoutActiveOrder.visibility = View.VISIBLE
 
-            binding.tvActiveOrderId.text = order.orderNumber
-            binding.tvActiveOrderName.text = "Pedido: ${order.assignedOperarioEmail ?: order.createdByEmail ?: "—"}"
+            val orderCodeTag = order.sourceOrderCode?.let { " · $it" } ?: ""
+            binding.tvActiveOrderId.text = "${order.orderNumber}$orderCodeTag"
+            val customerPrefix = order.sourceOrderCustomer?.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+            binding.tvActiveOrderName.text = "${customerPrefix}Operario: ${order.assignedOperarioEmail ?: order.createdByEmail ?: "—"}"
             val totalItems = order.items.sumOf { it.quantity }
             val pickedMap = orderVm.pickedSkus.value ?: emptyMap()
             var currentTotalPicked = 0
@@ -278,7 +285,8 @@ class HomeFragment : Fragment() {
             val tvDuration   = itemView.findViewById<TextView>(R.id.tv_history_duration)
             val statusBar    = itemView.findViewById<View>(R.id.view_status_bar)
 
-            tvOrderId.text = order.orderNumber
+            val orderTag = order.sourceOrderCode?.let { "  ·  Orden $it" } ?: ""
+            tvOrderId.text = "${order.orderNumber}$orderTag"
             val totalUnits = order.items.sumOf { it.quantity }
             tvProducts.text = "${order.items.size} SKU(s) · $totalUnits uds"
 

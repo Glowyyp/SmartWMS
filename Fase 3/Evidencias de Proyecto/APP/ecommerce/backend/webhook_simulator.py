@@ -177,12 +177,14 @@ async def send_webhook(
         response = await client.post(target_url, json=payload, headers=headers, timeout=10.0)
 
         order_id = payload.get("order_id", "N/A")
+        resp_json = response.json()
+        assigned_code = resp_json.get("order_id", order_id) if isinstance(resp_json, dict) else order_id
         status_icon = "✅" if response.status_code in (200, 202) else "❌"
         color = GREEN if response.status_code in (200, 202) else (YELLOW if response.status_code == 409 else RED)
 
         print(
             f"  {status_icon} [{color}{BOLD}{response.status_code}{RESET}] "
-            f"order_id={order_id:<30} → {response.json()}"
+            f"orden={assigned_code:<12} (ext={order_id}) → {resp_json}"
         )
 
     except httpx.ConnectError:

@@ -53,4 +53,28 @@
         android:name="com.smartwms.operario.ui.fragments.PackingFragment"
         android:label="Cierre de Pedido" />
 
+    <!-- Órdenes (ORD-XXXX): consulta, seguimiento de 6 estados y acceso directo a crear pedido -->
+    <fragment
+        android:id="@+id/ordersFragment"
+        android:name="com.smartwms.operario.ui.fragments.OrdersFragment"
+        android:label="Órdenes">
+        <argument
+            android:name="highlightOrderCode"
+            app:argType="string"
+            app:nullable="true"
+            android:defaultValue="@null" />
+    </fragment>
+
+    <!-- Crear Pedido vinculado obligatoriamente a una Orden -->
+    <fragment
+        android:id="@+id/createWorkOrderFragment"
+        android:name="com.smartwms.operario.ui.fragments.CreateWorkOrderFragment"
+        android:label="Nuevo Pedido">
+        <argument
+            android:name="prefillOrderCode"
+            app:argType="string"
+            app:nullable="true"
+            android:defaultValue="@null" />
+    </fragment>
+
 </navigation>

@@ -48,6 +48,8 @@ export interface DailyActivityPoint {
 export interface CompletedOrderSummary {
   id: number;
   order_number: string;
+  source_order_id?: number | null;
+  source_order_code?: string | null;
   status: string;
   created_at: string;
   dispatched_at: string | null;
@@ -69,6 +71,10 @@ export interface AuditLogEntry {
   entity_type: string | null;
   entity_id: string | null;
   entity_name: string | null;
+  order_id?: number | null;
+  order_code?: string | null;
+  work_order_id?: number | null;
+  work_order_number?: string | null;
   quantity_delta: number | null;
   created_at: string;
 }
@@ -233,6 +239,8 @@ export class ActivityService {
     actionType?: string;
     userId?: number;
     search?: string;
+    orderCode?: string;
+    workOrderNumber?: string;
     limit?: number;
   }): Observable<AuditLogEntry[]> {
     let params = new HttpParams();
@@ -242,6 +250,10 @@ export class ActivityService {
     }
     if (options?.userId !== undefined) params = params.set('user_id', String(options.userId));
     if (options?.search && options.search.trim()) params = params.set('search', options.search.trim());
+    if (options?.orderCode && options.orderCode.trim()) params = params.set('order_code', options.orderCode.trim());
+    if (options?.workOrderNumber && options.workOrderNumber.trim()) {
+      params = params.set('work_order_number', options.workOrderNumber.trim());
+    }
     if (options?.limit) params = params.set('limit', String(options.limit));
     return this.http.get<AuditLogEntry[]>(`${this.baseUrl}/audit-logs`, { params });
   }

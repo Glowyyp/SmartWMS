@@ -47,6 +47,19 @@
                 android:paddingVertical="4dp"/>
         </LinearLayout>
 
+        <!-- Código de orden asociada (ORD-XXXX) -->
+        <TextView
+            android:id="@+id/tv_source_order_code"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Orden: ORD-0001"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="#7dd3fc"
+            android:fontFamily="monospace"
+            android:layout_marginTop="4dp"
+            android:visibility="gone"/>
+
         <!-- Creado por -->
         <TextView
             android:id="@+id/tv_created_by"

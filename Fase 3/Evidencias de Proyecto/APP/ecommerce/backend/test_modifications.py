@@ -22,6 +22,7 @@ sys.path.insert(0, bot_dir)
 from app.main import app  # noqa: E402
 from app.database import SessionLocal, create_tables  # noqa: E402
 from app.models.inventory import ProductInventory  # noqa: E402
+from app.models.order import Order  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.models.user_session import UserSession  # noqa: E402
 from app.models.work_order import WorkOrder, WorkOrderItem  # noqa: E402
@@ -84,6 +85,7 @@ def _cleanup():
         ]
         if wo_ids:
             db.query(WorkOrder).filter(WorkOrder.id.in_(wo_ids)).delete(synchronize_session=False)
+        db.query(Order).filter(Order.customer_email == "test_mod_order@smartwms.com").delete(synchronize_session=False)
         db.query(ProductInventory).filter(ProductInventory.sku.in_(TEST_SKUS)).delete(synchronize_session=False)
         users = db.query(User).filter(
             User.email.in_([TEST_ADMIN_EMAIL, TEST_SUP_EMAIL, TEST_OP1_EMAIL, TEST_OP2_EMAIL])
@@ -207,9 +209,21 @@ def run_tests():
             print("  [OK] 3. Filtro de API por stock_status separa correctamente Crítico, Advertencia y Saludable.")
 
             # Verificar transición dinámica al reservar stock mediante Work Order (25 -> 15 warning -> cancelar -> 25 healthy)
+            r_ord = client.post(
+                "/api/v1/orders",
+                json={
+                    "customer_name": "Cliente Test Mod",
+                    "customer_email": "test_mod_order@smartwms.com",
+                    "items": [{"sku": "SKU-MOD-OK25", "quantity": 10}],
+                },
+                headers=admin_h,
+            )
+            assert r_ord.status_code == 201, f"Error creando Order: {r_ord.text}"
+            test_order_id = r_ord.json()["id"]
+
             r_wo = client.post(
                 "/api/v1/work-orders",
-                json={"items": [{"sku": "SKU-MOD-OK25", "quantity": 10}]},
+                json={"source_order_id": test_order_id, "items": [{"sku": "SKU-MOD-OK25", "quantity": 10}]},
                 headers=admin_h,
             )
             assert r_wo.status_code == 201, f"Error creando WO: {r_wo.text}"

@@ -12,12 +12,19 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.smartwms.operario.data.api.ApiService
 import com.smartwms.operario.data.api.MfaStatusResponse
+import com.smartwms.operario.data.api.OperarioDto
+import com.smartwms.operario.data.api.OrderDto
+import com.smartwms.operario.data.api.OrderReopenRequest
+import com.smartwms.operario.data.api.OrderStatusUpdateRequest
+import com.smartwms.operario.data.api.PrepareWorkOrderRequest
+import com.smartwms.operario.data.api.PrepareWorkOrderResponse
 import com.smartwms.operario.data.api.Product
 import com.smartwms.operario.data.api.PutawayRequest
 import com.smartwms.operario.data.api.PutawayResponse
 import com.smartwms.operario.data.api.RetrofitClient
 import com.smartwms.operario.data.api.WarehouseLocationItem
 import com.smartwms.operario.data.api.WorkOrder
+import com.smartwms.operario.data.api.WorkOrderCreateRequest
 import com.smartwms.operario.data.local.TokenStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -39,6 +46,13 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     // Usado por HistorialFragment y HomeFragment (historial de hoy)
     private val _allOrders = MutableLiveData<List<WorkOrder>>(emptyList())
     val allOrders: LiveData<List<WorkOrder>> = _allOrders
+
+    // ── Estado: lista de órdenes (ORD-XXXX) y operarios ──────────────────────
+    private val _orders = MutableLiveData<List<OrderDto>>(emptyList())
+    val orders: LiveData<List<OrderDto>> = _orders
+
+    private val _operarios = MutableLiveData<List<OperarioDto>>(emptyList())
+    val operarios: LiveData<List<OperarioDto>> = _operarios
 
     // ── Estado: pedido actualmente seleccionado para despachar ────────────────
     private val _selectedOrder = MutableLiveData<WorkOrder?>(null)
@@ -81,6 +95,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         loadUserInfo()
         loadInventory()
         loadWarehouseLocations()
+        loadOrders()
         loadPendingOrders()
         loadAllOrders()
         loadMfaStatus()
@@ -172,6 +187,38 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
      *   - Pedidos con assigned_operario_email == email del operario actual
      *   - Pedidos con assigned_operario_email == NULL (sin asignar, visible para todos)
      */
+    companion object {
+        const val ACTIVE_WO_STATUSES = "pending,assigned,in_preparation,in_progress"
+    }
+
+    fun loadOrders(status: String? = null, query: String? = null) {
+        viewModelScope.launch {
+            try {
+                val token = tokenStore.bearerToken()
+                if (token == "Bearer ") return@launch
+                val resp = api.getOrders(token, status = status, limit = 100, query = query)
+                if (resp.isSuccessful) {
+                    _orders.postValue(resp.body() ?: emptyList())
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun loadOperarios() {
+        viewModelScope.launch {
+            try {
+                val token = tokenStore.bearerToken()
+                if (token == "Bearer ") return@launch
+                val resp = api.getOperarios(token)
+                if (resp.isSuccessful) {
+                    _operarios.postValue(resp.body() ?: emptyList())
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun loadPendingOrders() {
         viewModelScope.launch {
             _isLoading.postValue(true)
@@ -181,13 +228,13 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 val email = tokenStore.getEmail()
                 val response = api.getWorkOrders(
                     token = token,
-                    status = "pending",
+                    status = ACTIVE_WO_STATUSES,
                     assignedTo = email
                 )
                 if (response.isSuccessful) {
                     val orders = response.body() ?: emptyList()
                     _workOrders.postValue(orders)
-                    // Restaurar pedido activo si existe y está en la lista de pendientes
+                    // Restaurar pedido activo si existe y está en la lista de activos
                     val activeId = tokenStore.getActiveOrderId()
                     if (activeId != null && _selectedOrder.value == null) {
                         val activeOrder = orders.find { it.id == activeId }
@@ -252,7 +299,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     val email = tokenStore.getEmail()
                     val response = api.getWorkOrders(
                         token = token,
-                        status = "pending",
+                        status = ACTIVE_WO_STATUSES,
                         assignedTo = email
                     )
                     if (response.isSuccessful) {
@@ -260,6 +307,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         loadInventory()
                         loadWarehouseLocations()
                         loadAllOrders()
+                        loadOrders()
                     }
                 } catch (_: Exception) { /* Silencioso */ }
             }
@@ -302,6 +350,31 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
             tokenStore.saveActiveOrderId(order.id, existingStart ?: System.currentTimeMillis())
             val restored = scanAccumulator.reset(tokenStore.getPickedSkus(order.id))
             _pickedSkus.postValue(restored)
+
+            // Al iniciar preparación en móvil, sincronizar estado con backend -> Orden pasa a "En proceso"
+            if (order.status.lowercase() in setOf("pending", "assigned")) {
+                try {
+                    val token = tokenStore.bearerToken()
+                    if (token != "Bearer ") {
+                        val resp = api.startWorkOrderPreparation(token, order.id)
+                        if (resp.isSuccessful && resp.body() != null) {
+                            val updated = resp.body()!!
+                            if (_selectedOrder.value?.id == updated.id) {
+                                _selectedOrder.postValue(updated)
+                            }
+                            _workOrders.postValue(
+                                (_workOrders.value ?: emptyList()).map { if (it.id == updated.id) updated else it }
+                            )
+                            _allOrders.postValue(
+                                (_allOrders.value ?: emptyList()).map { if (it.id == updated.id) updated else it }
+                            )
+                            loadOrders()
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Continuar picking local aunque falle el sync optimista
+                }
+            }
         }
     }
 
@@ -397,9 +470,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     _selectedOrder.postValue(null)
                     _pickedSkus.postValue(scanAccumulator.reset(emptyMap()))
                     tokenStore.saveActiveOrderId(null)
-                    // Actualizar pedidos pendientes e historial completo tras despacho
+                    // Actualizar pedidos pendientes, historial y órdenes tras despacho
                     loadPendingOrders()
                     loadAllOrders()
+                    loadOrders()
                 } else {
                     val errorBody = response.errorBody()?.string()
                     _error.postValue("Error al despachar: $errorBody")
@@ -448,6 +522,132 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         raw
                     }
                     onError(detail.ifBlank { "Error HTTP ${resp.code()} al registrar Putaway." })
+                }
+            } catch (e: Exception) {
+                onError("Sin conexión al servidor: ${e.message}")
+            } finally {
+                _isLoading.postValue(false)
+            }
+        }
+    }
+
+    // ── OPERACIONES DE ÓRDENES Y CREACIÓN DE PEDIDOS VINCULADOS ───────────────
+
+    private fun extractErrorDetail(raw: String?, fallback: String): String {
+        val text = raw.orEmpty()
+        return try {
+            org.json.JSONObject(text).optString("detail").ifBlank { text.ifBlank { fallback } }
+        } catch (_: Exception) {
+            text.ifBlank { fallback }
+        }
+    }
+
+    fun prepareWorkOrderFromOrder(
+        orderRef: String,
+        existingQuantities: Map<String, Int> = emptyMap(),
+        onSuccess: (PrepareWorkOrderResponse) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isLoading.postValue(true)
+            try {
+                val token = tokenStore.bearerToken()
+                val resp = api.prepareWorkOrder(
+                    token = token,
+                    request = PrepareWorkOrderRequest(
+                        orderRef = orderRef.trim(),
+                        existingQuantities = existingQuantities
+                    )
+                )
+                if (resp.isSuccessful && resp.body() != null) {
+                    onSuccess(resp.body()!!)
+                } else {
+                    onError(extractErrorDetail(resp.errorBody()?.string(), "Error HTTP ${resp.code()} al validar la orden."))
+                }
+            } catch (e: Exception) {
+                onError("Sin conexión al servidor: ${e.message}")
+            } finally {
+                _isLoading.postValue(false)
+            }
+        }
+    }
+
+    fun createWorkOrderLinked(
+        request: WorkOrderCreateRequest,
+        onSuccess: (WorkOrder) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isLoading.postValue(true)
+            try {
+                val token = tokenStore.bearerToken()
+                val resp = api.createWorkOrder(token, request)
+                if (resp.isSuccessful && resp.body() != null) {
+                    val created = resp.body()!!
+                    loadPendingOrders()
+                    loadAllOrders()
+                    loadOrders()
+                    loadInventory()
+                    onSuccess(created)
+                } else {
+                    onError(extractErrorDetail(resp.errorBody()?.string(), "Error HTTP ${resp.code()} al crear el pedido."))
+                }
+            } catch (e: Exception) {
+                onError("Sin conexión al servidor: ${e.message}")
+            } finally {
+                _isLoading.postValue(false)
+            }
+        }
+    }
+
+    fun updateOrderStatus(
+        orderId: Int,
+        newStatus: String,
+        reason: String? = null,
+        onSuccess: (OrderDto) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isLoading.postValue(true)
+            try {
+                val token = tokenStore.bearerToken()
+                val resp = api.updateOrderStatus(
+                    token = token,
+                    orderId = orderId,
+                    request = OrderStatusUpdateRequest(status = newStatus, reason = reason?.trim()?.ifBlank { null })
+                )
+                if (resp.isSuccessful && resp.body() != null) {
+                    val updated = resp.body()!!
+                    _orders.postValue((_orders.value ?: emptyList()).map { if (it.id == updated.id) updated else it })
+                    onSuccess(updated)
+                } else {
+                    onError(extractErrorDetail(resp.errorBody()?.string(), "Error HTTP ${resp.code()} al actualizar estado."))
+                }
+            } catch (e: Exception) {
+                onError("Sin conexión al servidor: ${e.message}")
+            } finally {
+                _isLoading.postValue(false)
+            }
+        }
+    }
+
+    fun reopenOrder(
+        orderId: Int,
+        reason: String,
+        onSuccess: (OrderDto) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isLoading.postValue(true)
+            try {
+                val token = tokenStore.bearerToken()
+                val resp = api.reopenOrder(token, orderId, OrderReopenRequest(reason = reason.trim()))
+                if (resp.isSuccessful && resp.body() != null) {
+                    val updated = resp.body()!!
+                    _orders.postValue((_orders.value ?: emptyList()).map { if (it.id == updated.id) updated else it })
+                    onSuccess(updated)
+                } else {
+                    onError(extractErrorDetail(resp.errorBody()?.string(), "Error HTTP ${resp.code()} al reabrir orden."))
                 }
             } catch (e: Exception) {
                 onError("Sin conexión al servidor: ${e.message}")

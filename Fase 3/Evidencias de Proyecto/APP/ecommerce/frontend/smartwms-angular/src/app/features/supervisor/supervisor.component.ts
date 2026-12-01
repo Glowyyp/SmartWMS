@@ -22,7 +22,13 @@ import { MatDialogModule } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 
 import { AuthService } from '../../core/services/auth.service';
-import { OrdersService, Order, InsufficientStockItem } from '../../core/services/orders.service';
+import {
+  OrdersService,
+  Order,
+  OrderStatus,
+  OrderWorkOrderBrief,
+  InsufficientStockItem,
+} from '../../core/services/orders.service';
 import {
   InventoryService,
   ProductInventory,
@@ -57,13 +63,20 @@ import { ChatbotComponent } from '../../shared/chatbot/chatbot.component';
 import { Subscription, interval, forkJoin } from 'rxjs';
 import { switchMap, startWith } from 'rxjs/operators';
 
-type OrderStatusOption = 'received' | 'processing' | 'completed' | 'rejected';
+type OrderStatusOption = OrderStatus;
 
 interface NewOrderLine {
   sku: string;
   product_name: string;
   available_qty: number;
   quantity: number;
+}
+
+interface ManualOrderLine {
+  sku: string;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
 }
 
 interface EditOrderLine {
@@ -93,12 +106,76 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   activeTab = signal(0);
   selectedStatus = signal<string>('');
 
-  // ── Órdenes (webhook) ──────────────────────────────────────────────────────
+  // ── Órdenes (webhook y manuales) ───────────────────────────────────────────
+  readonly MANDATORY_ORDER_LINK_MESSAGE =
+    'Es obligatorio seleccionar un número de orden antes de continuar. Todos los pedidos deben estar asociados a una orden.';
+  readonly orderStatusOptions: { value: OrderStatus; label: string }[] = [
+    { value: 'pending', label: 'Pendiente' },
+    { value: 'processing', label: 'En proceso' },
+    { value: 'completed', label: 'Finalizada' },
+    { value: 'with_issues', label: 'Con inconvenientes' },
+    { value: 'delayed', label: 'Demorada' },
+    { value: 'cancelled', label: 'Cancelada' },
+  ];
+  private readonly reasonRequiredOrderStatuses = new Set<string>(['with_issues', 'delayed', 'cancelled']);
+
   orders = signal<Order[]>([]);
+  orderSearch = signal('');
   paidOrders = computed(() => this.orders().filter(o => this.isOrderPaid(o)));
+  filteredPaidOrders = computed(() => {
+    const q = this.orderSearch().toLowerCase().trim();
+    const list = this.paidOrders();
+    if (!q) return list;
+    return list.filter(o =>
+      o.external_order_id.toLowerCase().includes(q) ||
+      o.customer_name.toLowerCase().includes(q) ||
+      String(o.id).includes(q)
+    );
+  });
+  openOrdersForLinking = computed(() =>
+    this.paidOrders().filter(o => {
+      const st = this.normalizeOrderStatusForSelect(o.status);
+      return st !== 'completed' && st !== 'cancelled';
+    })
+  );
   ordersLoading = signal(false);
   ordersError = signal('');
   expandedOrderId = signal<number | null>(null);
+
+  // Creación rápida de Orden (genera ORD-XXXX automáticamente en backend)
+  showCreateOrderForm = signal(false);
+  newOrderCustomerName = signal('');
+  newOrderCustomerEmail = signal('');
+  newOrderSkuSearch = signal('');
+  newOrderItems = signal<ManualOrderLine[]>([]);
+  creatingManualOrder = signal(false);
+  newOrderSkuSearchResults = computed(() => {
+    const q = this.newOrderSkuSearch().toLowerCase().trim();
+    if (!q) return [];
+    return this.products().filter(p =>
+      p.sku.toLowerCase().includes(q) || p.product_name.toLowerCase().includes(q)
+    ).slice(0, 8);
+  });
+
+  // Modal unificado de motivo obligatorio (cambio estado orden / reapertura / cancelación pedido)
+  reasonModal = signal<{
+    mode: 'order_status' | 'order_reopen' | 'work_order_cancel';
+    title: string;
+    subtitle: string;
+    order?: Order;
+    targetStatus?: OrderStatus;
+    workOrder?: WorkOrder;
+    required: boolean;
+  } | null>(null);
+  reasonModalText = signal('');
+  reasonModalError = signal('');
+  reasonModalSubmitting = signal(false);
+
+  // Alerta de vinculación obligatoria de orden (Sección 3.3)
+  orderRequiredAlert = signal('');
+
+  // Detalle completo de Pedido (Sección 4)
+  selectedWorkOrderDetail = signal<WorkOrder | null>(null);
 
   // ── Inventario ─────────────────────────────────────────────────────────────
   products = signal<ProductInventory[]>([]);
@@ -185,6 +262,11 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   ];
   readonly auditActionOptions: { value: string; label: string }[] = [
     { value: 'all', label: 'Todas las acciones' },
+    { value: 'order_created', label: 'Orden creada' },
+    { value: 'order_status_updated', label: 'Estado de orden actualizado' },
+    { value: 'order_completed', label: 'Orden finalizada' },
+    { value: 'order_cancelled', label: 'Orden cancelada' },
+    { value: 'order_reopened', label: 'Orden reabierta' },
     { value: 'stock_deduction', label: 'Baja de stock' },
     { value: 'work_order_dispatched', label: 'Pedido completado' },
     { value: 'work_order_created', label: 'Pedido creado' },
@@ -306,7 +388,18 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   workOrdersLoading = signal(false);
   workOrdersError = signal('');
   woStatusFilter = signal<string>('');
-  woColumns = ['order_number', 'status', 'assigned_operario_email', 'created_by_email', 'created_at', 'items_count', 'dispatched_by_email', 'dispatched_at', 'actions'];
+  woColumns = [
+    'order_number',
+    'source_order_code',
+    'status',
+    'assigned_operario_email',
+    'created_by_email',
+    'created_at',
+    'items_count',
+    'dispatched_by_email',
+    'dispatched_at',
+    'actions',
+  ];
 
   pendingWoCount = computed(() =>
     this.workOrders().filter(wo => wo.status === 'pending' || wo.status === 'por_asignar').length
@@ -336,6 +429,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   // ── Formulario de nuevo pedido ─────────────────────────────────────────────
   showNewOrderForm = signal(false);
+  selectedSourceOrder = signal<{ id: number; code: string; customer_name: string; status: string } | null>(null);
   orderLines = signal<NewOrderLine[]>([]);
   skuSearch = signal('');
   orderLookupRef = signal('');
@@ -553,11 +647,13 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   }
 
   normalizeOrderStatusForSelect(status: string): OrderStatusOption {
-    const s = (status || '').toLowerCase();
-    if (s === 'processing') return 'processing';
-    if (s === 'completed') return 'completed';
-    if (s === 'rejected') return 'rejected';
-    return 'received';
+    const s = (status || '').toLowerCase().trim();
+    if (s === 'processing' || s === 'en_proceso' || s === 'in_progress') return 'processing';
+    if (s === 'completed' || s === 'finalizada' || s === 'dispatched') return 'completed';
+    if (s === 'with_issues' || s === 'con_inconvenientes' || s === 'rejected' || s === 'failed') return 'with_issues';
+    if (s === 'delayed' || s === 'demorada') return 'delayed';
+    if (s === 'cancelled' || s === 'canceled' || s === 'cancelada') return 'cancelled';
+    return 'pending';
   }
 
   getDraftOrderStatus(order: Order): OrderStatusOption {
@@ -597,22 +693,49 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     const newStatus = this.pendingOrderStatuses()[order.id];
     if (!newStatus || newStatus === this.normalizeOrderStatusForSelect(order.status)) return;
 
+    if (this.reasonRequiredOrderStatuses.has(newStatus)) {
+      this.reasonModalText.set('');
+      this.reasonModalError.set('');
+      this.reasonModalSubmitting.set(false);
+      this.reasonModal.set({
+        mode: 'order_status',
+        title: `Cambiar estado de ${order.external_order_id} a "${this.getOrderStatusLabel(newStatus)}"`,
+        subtitle: `Cliente: ${order.customer_name}. Debes ingresar un motivo obligatorio para registrar esta transición en auditoría.`,
+        order,
+        targetStatus: newStatus,
+        required: true,
+      });
+      return;
+    }
+
+    this.executeOrderStatusUpdate(order, newStatus, null);
+  }
+
+  private executeOrderStatusUpdate(order: Order, newStatus: OrderStatusOption, reason: string | null): void {
     this.savingOrderStatuses.set(true);
-    this.ordersService.updateOrderStatus(order.id, newStatus).subscribe({
+    this.reasonModalSubmitting.set(true);
+    this.ordersService.updateOrderStatus(order.id, newStatus, reason).subscribe({
       next: updated => {
         this.orders.update(list => list.map(o => o.id === updated.id ? updated : o));
         this.discardOrderStatusChange(order);
         this.savingOrderStatuses.set(false);
+        this.reasonModalSubmitting.set(false);
+        this.reasonModal.set(null);
         this.snackBar.open(
-          `✅ Orden #${updated.id} (${updated.external_order_id}) confirmada como "${this.getOrderStatusLabel(updated.status)}"`,
+          `✅ Orden ${updated.external_order_id} actualizada a "${this.getOrderStatusLabel(updated.status)}"`,
           'OK',
           { duration: 3500 }
         );
+        this.loadAuditLogs();
       },
       error: err => {
         this.savingOrderStatuses.set(false);
+        this.reasonModalSubmitting.set(false);
         const msg = err.error?.detail ?? 'No se pudo actualizar el estado de la orden.';
-        this.snackBar.open(`❌ ${msg}`, 'Cerrar', { duration: 4500 });
+        if (this.reasonModal()) {
+          this.reasonModalError.set(msg);
+        }
+        this.snackBar.open(`❌ ${msg}`, 'Cerrar', { duration: 5000 });
       },
     });
   }
@@ -637,6 +760,15 @@ export class SupervisorComponent implements OnInit, OnDestroy {
       return;
     }
 
+    const needsReason = calls.find(c => this.reasonRequiredOrderStatuses.has(c.status));
+    if (needsReason) {
+      const targetOrder = this.orders().find(o => o.id === needsReason.id);
+      if (targetOrder) {
+        this.confirmSingleOrderStatus(targetOrder);
+        return;
+      }
+    }
+
     this.savingOrderStatuses.set(true);
     forkJoin(calls.map(c => this.ordersService.updateOrderStatus(c.id, c.status))).subscribe({
       next: updatedList => {
@@ -649,11 +781,265 @@ export class SupervisorComponent implements OnInit, OnDestroy {
           'OK',
           { duration: 3500 }
         );
+        this.loadAuditLogs();
       },
       error: err => {
         this.savingOrderStatuses.set(false);
         const msg = err.error?.detail ?? 'Error al confirmar los estados de las órdenes.';
         this.snackBar.open(`❌ ${msg}`, 'Cerrar', { duration: 4500 });
+      },
+    });
+  }
+
+  openReopenOrderModal(order: Order, event?: Event): void {
+    event?.stopPropagation();
+    this.reasonModalText.set('');
+    this.reasonModalError.set('');
+    this.reasonModalSubmitting.set(false);
+    this.reasonModal.set({
+      mode: 'order_reopen',
+      title: `Reabrir orden ${order.external_order_id}`,
+      subtitle: `La orden está actualmente en estado "${this.getOrderStatusLabel(order.status)}". Ingresa el motivo autorizado para reabrirla.`,
+      order,
+      required: true,
+    });
+  }
+
+  closeReasonModal(): void {
+    if (this.reasonModalSubmitting()) return;
+    this.reasonModal.set(null);
+    this.reasonModalError.set('');
+  }
+
+  submitReasonModal(): void {
+    const modal = this.reasonModal();
+    if (!modal || this.reasonModalSubmitting()) return;
+    const reason = this.reasonModalText().trim();
+    if (modal.required && !reason) {
+      this.reasonModalError.set('Debes ingresar un motivo obligatorio para continuar.');
+      return;
+    }
+    this.reasonModalError.set('');
+
+    if (modal.mode === 'order_status' && modal.order && modal.targetStatus) {
+      this.executeOrderStatusUpdate(modal.order, modal.targetStatus, reason);
+      return;
+    }
+
+    if (modal.mode === 'order_reopen' && modal.order) {
+      this.reasonModalSubmitting.set(true);
+      this.ordersService.reopenOrder(modal.order.id, reason).subscribe({
+        next: updated => {
+          this.orders.update(list => list.map(o => o.id === updated.id ? updated : o));
+          this.reasonModalSubmitting.set(false);
+          this.reasonModal.set(null);
+          this.snackBar.open(
+            `✅ Orden ${updated.external_order_id} reabierta (${this.getOrderStatusLabel(updated.status)})`,
+            'OK',
+            { duration: 4000 }
+          );
+          this.loadAuditLogs();
+        },
+        error: err => {
+          this.reasonModalSubmitting.set(false);
+          const msg = err.error?.detail ?? 'No se pudo reabrir la orden.';
+          this.reasonModalError.set(msg);
+        },
+      });
+      return;
+    }
+
+    if (modal.mode === 'work_order_cancel' && modal.workOrder) {
+      const wo = modal.workOrder;
+      this.reasonModalSubmitting.set(true);
+      this.workOrdersService.cancel(wo.id, reason || null).subscribe({
+        next: updated => {
+          this.workOrders.update(wos => wos.map(w => w.id === updated.id ? updated : w));
+          if (this.selectedWorkOrderDetail()?.id === updated.id) {
+            this.selectedWorkOrderDetail.set(updated);
+          }
+          this.reasonModalSubmitting.set(false);
+          this.reasonModal.set(null);
+          this.snackBar.open(
+            `✅ Pedido ${updated.order_number} cancelado correctamente. Reserva liberada y orden sincronizada.`,
+            'OK',
+            { duration: 4500 }
+          );
+          this.loadInventory();
+          this.loadOrders();
+          this.loadAuditLogs();
+        },
+        error: err => {
+          this.reasonModalSubmitting.set(false);
+          const msg = err.error?.detail ?? 'Error al cancelar pedido';
+          this.reasonModalError.set(msg);
+          this.snackBar.open(`❌ ${msg}`, 'Cerrar', { duration: 5000 });
+        },
+      });
+    }
+  }
+
+  // ── Navegación entre Órdenes y Pedidos (Secciones 2.1 y 4) ─────────────────
+  navigateToCreateWorkOrderFromOrder(order: Order, event?: Event): void {
+    event?.stopPropagation();
+    const st = this.normalizeOrderStatusForSelect(order.status);
+    if (st === 'cancelled' || st === 'completed') {
+      this.snackBar.open(
+        `⚠️ La orden ${order.external_order_id} está "${this.getOrderStatusLabel(order.status)}". Reábrela antes de generar nuevos pedidos.`,
+        'Entendido',
+        { duration: 5000 }
+      );
+      return;
+    }
+    this.activeTab.set(6);
+    this.openNewOrderForm(order.external_order_id);
+  }
+
+  navigateToOrderFromWorkOrder(wo: WorkOrder, event?: Event): void {
+    event?.stopPropagation();
+    this.navigateToOrderByCode(wo.source_order_id, wo.source_order_code);
+  }
+
+  navigateToOrderByCode(orderId?: number | null, orderCode?: string | null): void {
+    if (!orderId && !orderCode) return;
+    this.selectedWorkOrderDetail.set(null);
+    this.activeTab.set(0);
+    this.selectedStatus.set('');
+    this.orderSearch.set('');
+
+    const existing = this.orders().find(
+      o => (orderId && o.id === orderId) || (orderCode && o.external_order_id.toUpperCase() === orderCode.toUpperCase())
+    );
+    if (existing) {
+      this.expandedOrderId.set(existing.id);
+      this.ordersService.getOrder(existing.id).subscribe({
+        next: fresh => this.orders.update(list => list.map(o => o.id === fresh.id ? fresh : o)),
+      });
+      return;
+    }
+
+    if (orderId) {
+      this.ordersService.getOrder(orderId).subscribe({
+        next: fresh => {
+          this.orders.update(list => [fresh, ...list.filter(o => o.id !== fresh.id)]);
+          this.expandedOrderId.set(fresh.id);
+        },
+        error: () => this.loadOrders(),
+      });
+    } else {
+      this.loadOrders();
+    }
+  }
+
+  navigateToWorkOrderFromOrder(brief: OrderWorkOrderBrief, event?: Event): void {
+    event?.stopPropagation();
+    this.activeTab.set(6);
+    const found = this.workOrders().find(w => w.id === brief.id);
+    if (found) {
+      this.openWorkOrderDetail(found);
+      return;
+    }
+    this.workOrdersService.getWorkOrder(brief.id).subscribe({
+      next: wo => {
+        this.workOrders.update(list => [wo, ...list.filter(w => w.id !== wo.id)]);
+        this.openWorkOrderDetail(wo);
+      },
+      error: () => this.loadWorkOrders(),
+    });
+  }
+
+  openWorkOrderDetail(wo: WorkOrder, event?: Event): void {
+    event?.stopPropagation();
+    this.selectedWorkOrderDetail.set(wo);
+    this.workOrdersService.getWorkOrder(wo.id).subscribe({
+      next: fresh => {
+        if (this.selectedWorkOrderDetail()?.id === fresh.id) {
+          this.selectedWorkOrderDetail.set(fresh);
+        }
+        this.workOrders.update(list => list.map(w => w.id === fresh.id ? fresh : w));
+      },
+    });
+  }
+
+  closeWorkOrderDetail(): void {
+    this.selectedWorkOrderDetail.set(null);
+  }
+
+  // ── Creación manual rápida de Orden (genera ORD-XXXX) ──────────────────────
+  toggleCreateOrderForm(): void {
+    const next = !this.showCreateOrderForm();
+    this.showCreateOrderForm.set(next);
+    if (next) {
+      this.newOrderCustomerName.set('');
+      this.newOrderCustomerEmail.set('');
+      this.newOrderSkuSearch.set('');
+      this.newOrderItems.set([]);
+      if (this.products().length === 0) this.loadInventory();
+    }
+  }
+
+  addManualOrderLine(product: ProductInventory): void {
+    const existing = this.newOrderItems().find(i => i.sku === product.sku);
+    if (existing) {
+      this.newOrderItems.update(list =>
+        list.map(i => i.sku === product.sku ? { ...i, quantity: i.quantity + 1 } : i)
+      );
+    } else {
+      this.newOrderItems.update(list => [
+        ...list,
+        {
+          sku: product.sku,
+          product_name: product.product_name,
+          quantity: 1,
+          unit_price: Number(product.unit_price) || 0,
+        },
+      ]);
+    }
+    this.newOrderSkuSearch.set('');
+  }
+
+  updateManualOrderLineQty(sku: string, qty: number): void {
+    this.newOrderItems.update(list =>
+      list.map(i => i.sku === sku ? { ...i, quantity: Math.max(1, Math.floor(qty || 1)) } : i)
+    );
+  }
+
+  removeManualOrderLine(sku: string): void {
+    this.newOrderItems.update(list => list.filter(i => i.sku !== sku));
+  }
+
+  submitManualOrder(): void {
+    const customerName = this.newOrderCustomerName().trim();
+    const items = this.newOrderItems();
+    if (!customerName) {
+      this.snackBar.open('Ingresa el nombre del cliente para crear la orden.', 'OK', { duration: 3000 });
+      return;
+    }
+    if (items.length === 0) {
+      this.snackBar.open('Agrega al menos un producto a la orden.', 'OK', { duration: 3000 });
+      return;
+    }
+    this.creatingManualOrder.set(true);
+    this.ordersService.createOrder({
+      customer_name: customerName,
+      customer_email: this.newOrderCustomerEmail().trim() || undefined,
+      items: items.map(i => ({ sku: i.sku, quantity: i.quantity, unit_price: i.unit_price })),
+    }).subscribe({
+      next: created => {
+        this.creatingManualOrder.set(false);
+        this.showCreateOrderForm.set(false);
+        this.orders.update(list => [created, ...list]);
+        this.expandedOrderId.set(created.id);
+        this.snackBar.open(
+          `✅ Orden ${created.external_order_id} creada en estado "Pendiente"`,
+          'OK',
+          { duration: 4000 }
+        );
+        this.loadAuditLogs();
+      },
+      error: err => {
+        this.creatingManualOrder.set(false);
+        this.snackBar.open(`❌ ${err.error?.detail ?? 'Error al crear la orden'}`, 'Cerrar', { duration: 4500 });
       },
     });
   }
@@ -962,18 +1348,23 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     switch (actionType) {
       case 'stock_deduction':
       case 'work_order_cancelled':
+      case 'order_cancelled':
       case 'product_deleted':
       case 'reception_cancelled':
         return 'chip-danger';
       case 'work_order_dispatched':
+      case 'order_completed':
       case 'reception_confirmed':
       case 'product_created':
         return 'chip-success';
       case 'product_updated':
       case 'work_order_updated':
+      case 'order_status_updated':
+      case 'order_reopened':
       case 'layout_updated':
         return 'chip-warning';
       case 'export_bi':
+      case 'order_created':
         return 'chip-primary';
       default:
         return 'chip-info';
@@ -1139,27 +1530,61 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   onWoStatusFilter(): void { this.loadWorkOrders(); }
 
-  // ── Formulario de Nuevo Pedido ─────────────────────────────────────────────
-  openNewOrderForm(): void {
+  // ── Formulario de Nuevo Pedido (Vinculación obligatoria a una Orden) ───────
+  openNewOrderForm(prefillOrderCode?: string): void {
+    this.editingOrder.set(null);
     this.orderLines.set([]);
     this.skuSearch.set('');
-    this.orderLookupRef.set('');
+    this.orderLookupRef.set(prefillOrderCode?.trim() || '');
     this.orderLookupError.set('');
     this.orderLookupInsufficient.set([]);
     this.loadedOrderIds.set([]);
+    this.selectedSourceOrder.set(null);
+    this.orderRequiredAlert.set('');
     this.selectedOperario.set('');
     this.showNewOrderForm.set(true);
-    // Actualizar inventario para tener stock disponible fresco
+    // Actualizar inventario, operarios y órdenes disponibles
     this.loadInventory();
-    // Cargar lista de operarios para el selector
     this.loadOperarios();
+    if (this.orders().length === 0) this.loadOrders();
+
+    if (prefillOrderCode && prefillOrderCode.trim()) {
+      this.loadItemsFromOrder();
+    }
+  }
+
+  onSelectOrderDropdown(orderCode: string): void {
+    if (!orderCode) return;
+    this.orderLookupRef.set(orderCode);
+    this.loadItemsFromOrder();
+  }
+
+  clearSelectedSourceOrder(): void {
+    this.selectedSourceOrder.set(null);
+    this.loadedOrderIds.set([]);
+    this.orderLines.set([]);
+    this.orderLookupRef.set('');
+    this.orderLookupError.set('');
+    this.orderLookupInsufficient.set([]);
+  }
+
+  ensureOrderSelectedBeforeAction(): boolean {
+    if (this.selectedSourceOrder()) return true;
+    this.orderRequiredAlert.set(this.MANDATORY_ORDER_LINK_MESSAGE);
+    this.snackBar.open(`⚠️ ${this.MANDATORY_ORDER_LINK_MESSAGE}`, 'Entendido', { duration: 5000 });
+    return false;
+  }
+
+  dismissOrderRequiredAlert(): void {
+    this.orderRequiredAlert.set('');
   }
 
   loadItemsFromOrder(): void {
     const ref = this.orderLookupRef().trim();
     if (!ref || this.loadingOrderLookup()) {
       if (!ref) {
-        this.orderLookupError.set('Ingresa el número o ID de la orden que deseas cargar.');
+        this.orderLookupError.set(this.MANDATORY_ORDER_LINK_MESSAGE);
+        this.orderRequiredAlert.set(this.MANDATORY_ORDER_LINK_MESSAGE);
         this.orderLookupInsufficient.set([]);
       }
       return;
@@ -1168,52 +1593,59 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     this.loadingOrderLookup.set(true);
     this.orderLookupError.set('');
     this.orderLookupInsufficient.set([]);
+    this.orderRequiredAlert.set('');
 
+    const currentLinked = this.selectedSourceOrder();
+    const switchingOrder = !currentLinked || currentLinked.code.toUpperCase() !== ref.toUpperCase();
     const existingQuantities: Record<string, number> = {};
-    for (const line of this.orderLines()) {
-      existingQuantities[line.sku] = line.quantity;
+    if (!switchingOrder) {
+      for (const line of this.orderLines()) {
+        existingQuantities[line.sku] = line.quantity;
+      }
     }
 
     this.ordersService.prepareWorkOrder(ref, existingQuantities).subscribe({
       next: res => {
         this.loadingOrderLookup.set(false);
-        if (this.loadedOrderIds().includes(res.order_id)) {
-          this.orderLookupError.set(`La orden #${res.order_id} (${res.external_order_id}) ya fue cargada en este pedido.`);
+        if (currentLinked && currentLinked.id === res.order_id) {
+          this.orderLookupError.set(`La orden ${res.external_order_id} ya se encuentra vinculada a este pedido.`);
           return;
         }
         if (!res.ok) {
           this.orderLookupInsufficient.set(res.insufficient_items || []);
           this.orderLookupError.set(res.error_message || 'No se pudo completar pedido por falta de stock.');
+          // Aún así la orden existe y está abierta, vincularla si el supervisor desea ajustar productos manualmente
+          this.selectedSourceOrder.set({
+            id: res.order_id,
+            code: res.external_order_id,
+            customer_name: res.customer_name,
+            status: res.order_status || 'pending',
+          });
+          this.orderLookupRef.set(res.external_order_id);
           return;
         }
 
-        // Combinar con líneas existentes sin duplicar SKUs
-        this.orderLines.update(currentLines => {
-          const updated = [...currentLines];
-          for (const item of res.items) {
-            const idx = updated.findIndex(l => l.sku === item.sku);
-            if (idx >= 0) {
-              updated[idx] = {
-                ...updated[idx],
-                available_qty: item.available_qty,
-                quantity: updated[idx].quantity + item.quantity,
-              };
-            } else {
-              updated.push({
-                sku: item.sku,
-                product_name: item.product_name,
-                available_qty: item.available_qty,
-                quantity: item.quantity,
-              });
-            }
-          }
-          return updated;
+        // Vincular orden seleccionada (un pedido pertenece a una orden única)
+        this.selectedSourceOrder.set({
+          id: res.order_id,
+          code: res.external_order_id,
+          customer_name: res.customer_name,
+          status: res.order_status || 'pending',
         });
+        this.loadedOrderIds.set([res.order_id]);
+        this.orderLookupRef.set(res.external_order_id);
 
-        this.loadedOrderIds.update(ids => [...ids, res.order_id]);
-        this.orderLookupRef.set('');
+        this.orderLines.set(
+          res.items.map(item => ({
+            sku: item.sku,
+            product_name: item.product_name,
+            available_qty: item.available_qty,
+            quantity: item.quantity,
+          }))
+        );
+
         this.snackBar.open(
-          `✅ Productos de la orden #${res.order_id} (${res.external_order_id}) cargados correctamente`,
+          `✅ Orden ${res.external_order_id} vinculada y productos cargados (${res.items.length} SKU)`,
           'OK',
           { duration: 3500 }
         );
@@ -1221,7 +1653,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
       error: err => {
         this.loadingOrderLookup.set(false);
         this.orderLookupInsufficient.set([]);
-        this.orderLookupError.set(err.error?.detail ?? `No se pudo consultar la orden "${ref}".`);
+        this.orderLookupError.set(err.error?.detail ?? `No se pudo validar la orden "${ref}".`);
       },
     });
   }
@@ -1235,6 +1667,10 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   }
 
   addLineFromProduct(product: ProductInventory): void {
+    if (!this.ensureOrderSelectedBeforeAction()) {
+      this.skuSearch.set('');
+      return;
+    }
     if (product.available_qty <= 0) {
       this.snackBar.open(`${product.sku} no tiene stock disponible para agregar al pedido.`, 'Cerrar', { duration: 3000 });
       return;
@@ -1265,6 +1701,9 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   }
 
   confirmNewOrder(): void {
+    if (!this.ensureOrderSelectedBeforeAction()) return;
+    const linked = this.selectedSourceOrder()!;
+
     const lines = this.orderLines();
     if (lines.length === 0) {
       this.snackBar.open('Agrega al menos un producto al pedido.', '', { duration: 2500 });
@@ -1279,6 +1718,8 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     this.creatingOrder.set(true);
     const op = this.operarios().find(o => o.email === this.selectedOperario());
     const payload = {
+      source_order_id: linked.id,
+      source_order_code: linked.code,
       items: lines.map(l => ({ sku: l.sku, quantity: l.quantity } as WorkOrderItemIn)),
       assigned_operario_id: op ? op.id : null,
       assigned_operario_email: op ? op.email : null,
@@ -1293,14 +1734,24 @@ export class SupervisorComponent implements OnInit, OnDestroy {
         this.orderLookupError.set('');
         this.orderLookupInsufficient.set([]);
         this.loadedOrderIds.set([]);
+        this.selectedSourceOrder.set(null);
         this.selectedOperario.set('');
-        this.snackBar.open(`✅ Pedido ${wo.order_number} creado (${this.getWoStatusLabel(wo.status)})`, 'OK', { duration: 4000 });
-        // Recargar inventario para reflejar las nuevas reservas
+        this.snackBar.open(
+          `✅ Pedido ${wo.order_number} creado y vinculado a ${wo.source_order_code || linked.code} (${this.getWoStatusLabel(wo.status)})`,
+          'OK',
+          { duration: 4500 }
+        );
+        // Recargar inventario, órdenes y auditoría para reflejar vínculo y reservas
         this.loadInventory();
+        this.loadOrders();
+        this.loadAuditLogs();
       },
       error: err => {
         this.creatingOrder.set(false);
         const msg = err.error?.detail ?? 'Error al crear el pedido';
+        if (err.status === 422 && typeof msg === 'string' && msg.includes('obligatorio')) {
+          this.orderRequiredAlert.set(msg);
+        }
         this.snackBar.open(msg, 'Cerrar', { duration: 6000 });
       },
     });
@@ -1315,24 +1766,17 @@ export class SupervisorComponent implements OnInit, OnDestroy {
       this.snackBar.open('⚠️ Este pedido ya se encuentra cancelado.', 'Cerrar', { duration: 3000 });
       return;
     }
-    const confirmed = confirm(
-      `¿Estás seguro de que deseas cancelar el pedido ${wo.order_number}?\n\n` +
-      `• La reserva de stock físico asociada será liberada inmediatamente.\n` +
-      `• Esta acción quedará registrada en el historial de auditoría.\n` +
-      `• No se podrá reactivar posteriormente.`
-    );
-    if (!confirmed) return;
-
-    this.workOrdersService.cancel(wo.id).subscribe({
-      next: updated => {
-        this.workOrders.update(wos => wos.map(w => w.id === updated.id ? updated : w));
-        this.snackBar.open(`✅ Pedido ${updated.order_number} cancelado correctamente. Reserva liberada.`, 'OK', { duration: 4000 });
-        this.loadInventory(); // Actualizar stock disponible
-      },
-      error: err => {
-        const msg = err.error?.detail ?? 'Error al cancelar pedido';
-        this.snackBar.open(`❌ ${msg}`, 'Cerrar', { duration: 5000 });
-      },
+    this.reasonModalText.set('');
+    this.reasonModalError.set('');
+    this.reasonModalSubmitting.set(false);
+    this.reasonModal.set({
+      mode: 'work_order_cancel',
+      title: `Cancelar pedido ${wo.order_number}`,
+      subtitle:
+        `Orden asociada: ${wo.source_order_code || 'Sin orden histórica'}. ` +
+        `Se liberará la reserva de stock, se recalculará el estado de la orden y quedará registrado en auditoría.`,
+      workOrder: wo,
+      required: false,
     });
   }
 
@@ -1342,6 +1786,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
     if (targetStatus === 'cancelled') {
       this.cancelWorkOrder(wo);
+      this.loadWorkOrders();
       return;
     }
 
@@ -1354,6 +1799,8 @@ export class SupervisorComponent implements OnInit, OnDestroy {
           { duration: 3500 }
         );
         this.loadInventory();
+        this.loadOrders();
+        this.loadAuditLogs();
       },
       error: err => {
         const msg = err.error?.detail ?? 'No se pudo actualizar el estado';
@@ -1526,6 +1973,8 @@ export class SupervisorComponent implements OnInit, OnDestroy {
         this.savingEditOrder.set(false);
         this.snackBar.open(`✅ Pedido ${updated.order_number} actualizado con éxito`, 'OK', { duration: 4000 });
         this.loadInventory();
+        this.loadOrders();
+        this.loadAuditLogs();
       },
       error: err => {
         this.savingEditOrder.set(false);
@@ -1714,27 +2163,29 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   // ── Helpers de UI ──────────────────────────────────────────────────────────
   getOrderStatusClass(status: string): string {
+    const s = this.normalizeOrderStatusForSelect(status);
     const map: Record<string, string> = {
-      completed: 'chip-success',
-      received: 'chip-info',
+      pending: 'chip-info',
       processing: 'chip-warning',
-      rejected: 'chip-danger',
-      failed: 'chip-danger',
+      completed: 'chip-success',
+      with_issues: 'chip-danger',
+      delayed: 'chip-orange',
       cancelled: 'chip-muted',
     };
-    return map[(status || '').toLowerCase()] ?? 'chip-muted';
+    return map[s] ?? 'chip-muted';
   }
 
   getOrderStatusLabel(status: string): string {
+    const s = this.normalizeOrderStatusForSelect(status);
     const map: Record<string, string> = {
-      received: 'Recibido',
+      pending: 'Pendiente',
       processing: 'En proceso',
-      completed: 'Completado',
-      rejected: 'Rechazado',
-      failed: 'Fallido',
-      cancelled: 'Cancelado',
+      completed: 'Finalizada',
+      with_issues: 'Con inconvenientes',
+      delayed: 'Demorada',
+      cancelled: 'Cancelada',
     };
-    return map[(status || '').toLowerCase()] ?? status;
+    return map[s] ?? status;
   }
 
   isOrderPaid(order: Order): boolean {

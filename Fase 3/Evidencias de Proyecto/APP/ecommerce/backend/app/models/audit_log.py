@@ -44,6 +44,12 @@ class AuditLog(Base):
     # Cantidad modificada (cuando corresponda, ej. -5 para baja de stock, +20 para recepción)
     quantity_delta = Column(Integer, nullable=True)
 
+    # Vínculos explícitos con Órdenes y Pedidos para consultas de trazabilidad y análisis
+    order_id = Column(Integer, nullable=True, index=True)
+    order_code = Column(String(100), nullable=True, index=True)
+    work_order_id = Column(Integer, nullable=True, index=True)
+    work_order_number = Column(String(30), nullable=True, index=True)
+
     # Metadatos adicionales en formato JSON (stock anterior/resultante, motivo, etc.)
     metadata_json = Column(Text, nullable=True)
 

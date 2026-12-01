@@ -30,6 +30,7 @@ from app.main import app  # noqa: E402
 from app.database import SessionLocal, create_tables  # noqa: E402
 from app.models.audit_log import AuditLog  # noqa: E402
 from app.models.inventory import ProductInventory  # noqa: E402
+from app.models.order import Order  # noqa: E402
 from app.models.stock_adjustment import InventoryStockAdjustment  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.models.user_session import UserSession  # noqa: E402
@@ -85,6 +86,7 @@ def _cleanup():
         ]
         if wo_ids:
             db.query(WorkOrder).filter(WorkOrder.id.in_(wo_ids)).delete(synchronize_session=False)
+        db.query(Order).filter(Order.customer_email == "test_v2_order@smartwms.com").delete(synchronize_session=False)
         db.query(InventoryStockAdjustment).filter(InventoryStockAdjustment.sku.in_(SKUS)).delete(synchronize_session=False)
         db.query(ProductInventory).filter(ProductInventory.sku.in_(SKUS)).delete(synchronize_session=False)
         emails = [ADMIN_EMAIL, SUP_EMAIL, OP1_EMAIL, OP2_EMAIL]
@@ -243,10 +245,30 @@ def run_tests():
             print("  [OK] 2. Restar stock valida cantidad/motivo/idempotencia, descuenta stock y registra LOG exacto.")
 
             # ── 4. PEDIDOS COMPLETADOS, PRODUCTIVIDAD Y DEMANDA HISTÓRICA (Secciones 1.1, 1.2, 1.4) ──
+            # Crear órdenes reales asociadas (vinculación obligatoria)
+            def _make_v2_order(sku: str, qty: int) -> int:
+                ro = client.post(
+                    "/api/v1/orders",
+                    json={
+                        "customer_name": "Cliente Test V2",
+                        "customer_email": "test_v2_order@smartwms.com",
+                        "items": [{"sku": sku, "quantity": qty}],
+                    },
+                    headers=sup_h,
+                )
+                assert ro.status_code == 201, ro.text
+                return ro.json()["id"]
+
+            v2_ord1 = _make_v2_order("SKU-V2-ARROZ", 10)
+            v2_ord2 = _make_v2_order("SKU-V2-ARROZ", 5)
+            v2_ord3 = _make_v2_order("SKU-V2-ACEITE", 6)
+            v2_ord4 = _make_v2_order("SKU-V2-CANCEL", 20)
+
             # Pedido 1: Op1 despacha Arroz (10) + Aceite (4) -> 10 min de preparación
             r_wo1 = client.post(
                 "/api/v1/work-orders",
                 json={
+                    "source_order_id": v2_ord1,
                     "items": [
                         {"sku": "SKU-V2-ARROZ", "quantity": 10},
                         {"sku": "SKU-V2-ACEITE", "quantity": 4},
@@ -263,6 +285,7 @@ def run_tests():
             r_wo2 = client.post(
                 "/api/v1/work-orders",
                 json={
+                    "source_order_id": v2_ord2,
                     "items": [
                         {"sku": "SKU-V2-ARROZ", "quantity": 5},
                         {"sku": "SKU-V2-AZUCAR", "quantity": 2},
@@ -278,7 +301,7 @@ def run_tests():
             # Pedido 3: Supervisor Laura Gómez completa un pedido con Aceite (6) -> 5 min de preparación
             r_wo3 = client.post(
                 "/api/v1/work-orders",
-                json={"items": [{"sku": "SKU-V2-ACEITE", "quantity": 6}]},
+                json={"source_order_id": v2_ord3, "items": [{"sku": "SKU-V2-ACEITE", "quantity": 6}]},
                 headers=sup_h,
             )
             assert r_wo3.status_code == 201
@@ -288,7 +311,7 @@ def run_tests():
             # Pedido 4: Pedido CANCELADO con SKU-V2-CANCEL (20 uds) -> NUNCA debe contarse en productividad ni demanda
             r_wo4 = client.post(
                 "/api/v1/work-orders",
-                json={"items": [{"sku": "SKU-V2-CANCEL", "quantity": 20}], "assigned_operario_id": op2_id},
+                json={"source_order_id": v2_ord4, "items": [{"sku": "SKU-V2-CANCEL", "quantity": 20}], "assigned_operario_id": op2_id},
                 headers=sup_h,
             )
             assert r_wo4.status_code == 201

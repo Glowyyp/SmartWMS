@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/bg_dark"
+    android:padding="16dp">
+
+    <!-- Header -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginBottom="10dp">
+
+        <ImageButton
+            android:id="@+id/btn_back_orders"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@android:drawable/ic_menu_revert"
+            app:tint="@color/text_primary"
+            android:layout_marginEnd="8dp"/>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="📋 Órdenes (ORD-XXXX)"
+                android:textSize="19sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary"/>
+
+            <TextView
+                android:id="@+id/tv_orders_count_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Toca una orden para ver detalle o cargar pedido"
+                android:textSize="12sp"
+                android:textColor="@color/text_muted"/>
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_new_wo_from_orders"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:text="+ Pedido"
+            android:textSize="12sp"
+            android:backgroundTint="@color/purple_primary"
+            android:textColor="#ffffff"/>
+    </LinearLayout>
+
+    <!-- Buscador y filtro de estado -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="10dp">
+
+        <EditText
+            android:id="@+id/et_orders_search"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:hint="Buscar ORD-0001 o cliente..."
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="13sp"
+            android:background="@drawable/bg_card"
+            android:paddingHorizontal="12dp"
+            android:singleLine="true"
+            android:layout_marginEnd="8dp"/>
+
+        <Spinner
+            android:id="@+id/spinner_order_status"
+            android:layout_width="145dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_spinner"
+            android:paddingHorizontal="8dp"/>
+    </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/progress_orders_screen"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:indeterminate="true"
+        android:visibility="gone"
+        android:progressTint="@color/purple_primary"
+        android:layout_marginBottom="6dp"/>
+
+    <LinearLayout
+        android:id="@+id/layout_empty_orders_screen"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:padding="36dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="📋"
+            android:textSize="40sp"
+            android:layout_marginBottom="8dp"/>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="No hay órdenes para mostrar"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="@color/text_primary"/>
+    </LinearLayout>
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rv_orders_list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"/>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btn_refresh_orders_screen"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:text="🔄 Actualizar órdenes"
+        android:textSize="13sp"
+        android:backgroundTint="@color/surface_dark"
+        app:strokeColor="@color/purple_primary"
+        app:strokeWidth="1dp"
+        android:textColor="@color/purple_light"
+        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+        android:layout_marginTop="8dp"/>
+</LinearLayout>

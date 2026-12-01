@@ -71,12 +71,46 @@ interface ApiService {
         @Body request: PutawayRequest
     ): Response<PutawayResponse>
 
+    // ── Órdenes (ORD-XXXX) ────────────────────────────────────────────────────
+
+    @GET("api/v1/orders")
+    suspend fun getOrders(
+        @Header("Authorization") token: String,
+        @Query("status") status: String? = null,
+        @Query("limit") limit: Int = 100,
+        @Query("q") query: String? = null
+    ): Response<List<OrderDto>>
+
+    @GET("api/v1/orders/{id}")
+    suspend fun getOrder(
+        @Header("Authorization") token: String,
+        @Path("id") orderId: Int
+    ): Response<OrderDto>
+
+    @PATCH("api/v1/orders/{id}/status")
+    suspend fun updateOrderStatus(
+        @Header("Authorization") token: String,
+        @Path("id") orderId: Int,
+        @Body request: OrderStatusUpdateRequest
+    ): Response<OrderDto>
+
+    @POST("api/v1/orders/{id}/reopen")
+    suspend fun reopenOrder(
+        @Header("Authorization") token: String,
+        @Path("id") orderId: Int,
+        @Body request: OrderReopenRequest
+    ): Response<OrderDto>
+
+    @POST("api/v1/orders/prepare-work-order")
+    suspend fun prepareWorkOrder(
+        @Header("Authorization") token: String,
+        @Body request: PrepareWorkOrderRequest
+    ): Response<PrepareWorkOrderResponse>
+
     // ── Work Orders (Pedidos de Bodega) ───────────────────────────────────────
 
     /**
      * Lista pedidos filtrados por estado y/o por el email del operario asignado.
-     * - status: "pending" | "dispatched" | "cancelled" | null (todos)
-     * - assigned_to: email del operario → solo muestra sus pedidos (y los sin asignar)
      */
     @GET("api/v1/work-orders")
     suspend fun getWorkOrders(
@@ -85,15 +119,39 @@ interface ApiService {
         @Query("assigned_to") assignedTo: String? = null
     ): Response<List<WorkOrder>>
 
+    @GET("api/v1/work-orders/operarios")
+    suspend fun getOperarios(
+        @Header("Authorization") token: String
+    ): Response<List<OperarioDto>>
+
+    @POST("api/v1/work-orders")
+    suspend fun createWorkOrder(
+        @Header("Authorization") token: String,
+        @Body request: WorkOrderCreateRequest
+    ): Response<WorkOrder>
+
+    @POST("api/v1/work-orders/{id}/start-preparation")
+    suspend fun startWorkOrderPreparation(
+        @Header("Authorization") token: String,
+        @Path("id") orderId: Int
+    ): Response<WorkOrder>
+
     /**
-     * Despacha un pedido: descuenta el stock físico y lo marca como 'dispatched'.
-     * Solo puede llamarse sobre pedidos en estado 'pending'.
+     * Despacha un pedido: descuenta el stock físico, lo marca como 'dispatched'
+     * y sincroniza automáticamente el estado de la orden asociada.
      */
     @POST("api/v1/work-orders/{id}/dispatch")
     suspend fun dispatchWorkOrder(
         @Header("Authorization") token: String,
         @Path("id") orderId: Int,
         @Body payload: DispatchIn? = null
+    ): Response<WorkOrder>
+
+    @POST("api/v1/work-orders/{id}/cancel")
+    suspend fun cancelWorkOrder(
+        @Header("Authorization") token: String,
+        @Path("id") orderId: Int,
+        @Body payload: CancelWorkOrderRequest = CancelWorkOrderRequest()
     ): Response<WorkOrder>
 
     // ── Chat (bot en puerto 8000) ─────────────────────────────────────────────

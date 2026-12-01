@@ -100,7 +100,7 @@ class LoginActivity : AppCompatActivity() {
                     if (body.mfaRequired && !body.mfaToken.isNullOrEmpty()) {
                         // Flujo MFA: se requiere segundo factor
                         if (body.stage == "setup") {
-                            showMfaSetupDialog(email, body.mfaToken)
+                            showMfaSetupDialog(email, body.role, body.mfaToken)
                         } else {
                             showMfaVerifyDialog(email, body.mfaToken)
                         }
@@ -199,14 +199,14 @@ class LoginActivity : AppCompatActivity() {
     }
 
     // ─── Diálogo de Enrolamiento Inicial (Setup) ──────────────────────────────
-    private fun showMfaSetupDialog(email: String, mfaToken: String) {
+    private fun showMfaSetupDialog(email: String, role: String, mfaToken: String) {
         MfaDialogHelper.showMfaSetupDialog(
             activity = this,
             token = mfaToken,
             isPendingToken = true
         ) { newAccessToken ->
             lifecycleScope.launch {
-                tokenStore.saveCredentials(newAccessToken, "operario", email)
+                tokenStore.saveCredentials(newAccessToken, role.ifBlank { "operario" }, email)
                 goToMain()
             }
         }

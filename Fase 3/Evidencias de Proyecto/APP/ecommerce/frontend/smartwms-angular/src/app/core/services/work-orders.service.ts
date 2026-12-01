@@ -38,6 +38,10 @@ export interface WorkOrderStatusHistory {
 export interface WorkOrder {
   id: number;
   order_number: string;
+  source_order_id?: number | null;
+  source_order_code?: string | null;
+  source_order_status?: string | null;
+  source_order_customer?: string | null;
   status: 'por_asignar' | 'waiting_stock' | 'pending' | 'assigned' | 'in_preparation' | 'in_progress' | 'dispatched' | 'cancelled' | string;
   created_by_id?: number | null;
   created_by_email: string | null;
@@ -47,6 +51,7 @@ export interface WorkOrder {
   dispatched_by_email: string | null;
   cancelled_by_id?: number | null;
   cancelled_by_email?: string | null;
+  cancellation_reason?: string | null;
   created_at: string;
   dispatched_at: string | null;
   cancelled_at: string | null;
@@ -72,6 +77,8 @@ export interface WorkOrderItemIn {
 }
 
 export interface WorkOrderCreate {
+  source_order_id?: number | null;
+  source_order_code?: string | null;
   items: WorkOrderItemIn[];
   assigned_operario_id?: number | null;
   assigned_operario_email?: string | null;
@@ -90,11 +97,22 @@ export class WorkOrdersService {
 
   constructor(private http: HttpClient) {}
 
-  /** Lista todos los pedidos, opcionalmente filtrados por status y/o por operario asignado */
-  getWorkOrders(status?: string, assignedTo?: string): Observable<WorkOrder[]> {
+  /** Lista todos los pedidos, opcionalmente filtrados por status, operario u orden asociada */
+  getWorkOrders(
+    status?: string,
+    assignedTo?: string,
+    sourceOrderId?: number,
+    sourceOrderCode?: string
+  ): Observable<WorkOrder[]> {
     let params = new HttpParams();
     if (status) params = params.set('status', status);
     if (assignedTo) params = params.set('assigned_to', assignedTo);
+    if (sourceOrderId !== undefined && sourceOrderId !== null) {
+      params = params.set('source_order_id', String(sourceOrderId));
+    }
+    if (sourceOrderCode && sourceOrderCode.trim()) {
+      params = params.set('source_order_code', sourceOrderCode.trim());
+    }
     return this.http.get<WorkOrder[]>(this.baseUrl, { params });
   }
 
@@ -103,7 +121,7 @@ export class WorkOrdersService {
     return this.http.get<WorkOrder>(`${this.baseUrl}/${id}`);
   }
 
-  /** Crear un pedido (supervisor) */
+  /** Crear un pedido (supervisor) — requiere orden asociada obligatoria */
   createWorkOrder(payload: WorkOrderCreate): Observable<WorkOrder> {
     return this.http.post<WorkOrder>(this.baseUrl, payload);
   }
@@ -113,14 +131,21 @@ export class WorkOrdersService {
     return this.http.put<WorkOrder>(`${this.baseUrl}/${id}`, payload);
   }
 
+  /** Iniciar preparación del pedido (mueve la orden padre a En proceso automáticamente) */
+  startPreparation(id: number): Observable<WorkOrder> {
+    return this.http.post<WorkOrder>(`${this.baseUrl}/${id}/start-preparation`, {});
+  }
+
   /** Despachar un pedido (operario) */
   dispatch(id: number, payload?: any): Observable<WorkOrder> {
     return this.http.post<WorkOrder>(`${this.baseUrl}/${id}/dispatch`, payload || {});
   }
 
   /** Cancelar un pedido (supervisor) */
-  cancel(id: number): Observable<WorkOrder> {
-    return this.http.post<WorkOrder>(`${this.baseUrl}/${id}/cancel`, {});
+  cancel(id: number, reason?: string | null): Observable<WorkOrder> {
+    return this.http.post<WorkOrder>(`${this.baseUrl}/${id}/cancel`, {
+      reason: reason?.trim() || null,
+    });
   }
 
   /** Asignar un pedido a un operario */

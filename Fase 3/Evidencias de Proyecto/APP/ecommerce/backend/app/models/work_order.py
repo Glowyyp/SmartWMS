@@ -15,7 +15,7 @@ El stock DISPONIBLE = stock_quantity - reservado.
 """
 
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, func, Numeric, desc
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text, func, Numeric, desc
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -28,10 +28,22 @@ class WorkOrder(Base):
     # Número visible para los usuarios: WO-0001, WO-0002, etc.
     order_number = Column(String(20), unique=True, nullable=False, index=True)
 
+    # Vinculación relacional obligatoria a la tabla `orders` (FK real).
+    # En la columna permanece nullable únicamente para preservar pedidos históricos previos a esta migración;
+    # el backend exige obligatoriamente una orden válida al crear cualquier nuevo pedido.
+    source_order_id = Column(Integer, ForeignKey("orders.id", ondelete="RESTRICT"), nullable=True, index=True)
+    source_order_code = Column(String(100), nullable=True, index=True)
+
     # Estado del pedido:
     # por_asignar (sin operario) | pending (asignado, listo para picking) |
     # in_preparation (en proceso de picking/packing) | dispatched (completado) | cancelled | waiting_stock
     status = Column(String(30), nullable=False, default="por_asignar", index=True)
+
+    # Motivo de cancelación cuando corresponda
+    cancellation_reason = Column(Text, nullable=True)
+
+    # Relación N:1 hacia la orden padre
+    source_order = relationship("Order", back_populates="work_orders")
 
     # Usuario Supervisor que creó el pedido
     created_by_id  = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

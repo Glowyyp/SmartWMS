@@ -27,19 +27,26 @@ import math
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status as http_status
+from fastapi import APIRouter, Body, Depends, HTTPException, status as http_status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import format_role_label, format_user_display_name, record_audit_log
+from app.core.sequences import next_work_order_number
 from app.core.stock_status import sync_inventory_stock_statuses
 from app.database import get_db
 from app.models.inventory import ProductInventory
+from app.models.order import Order
 from app.models.user import User
 from app.models.work_order import WorkOrder, WorkOrderItem, WorkOrderPackage, WorkOrderStatusHistory
 from app.routers.auth import get_current_user, require_supervisor_or_admin
 from app.services.layout_service import reconcile_location_stocks_after_dispatch
+from app.services.order_sync_service import (
+    normalize_order_status,
+    order_status_label_es,
+    sync_order_status_from_work_orders,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +84,10 @@ class WorkOrderItemIn(BaseModel):
 
 class WorkOrderCreate(BaseModel):
     items: List[WorkOrderItemIn] = Field(min_length=1)
+    source_order_id: Optional[int] = None
+    source_order_code: Optional[str] = None
+    order_id: Optional[int] = None
+    order_ref: Optional[str] = None
     assigned_operario_id: Optional[int] = None
     assigned_operario_email: Optional[str] = None
 
@@ -85,7 +96,12 @@ class WorkOrderUpdate(BaseModel):
     status: Optional[str] = None
     assigned_operario_id: Optional[int] = None
     assigned_operario_email: Optional[str] = None
+    cancellation_reason: Optional[str] = None
     items: Optional[List[WorkOrderItemIn]] = None
+
+
+class CancelWorkOrderIn(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=1000)
 
 
 class AssignOperarioIn(BaseModel):
@@ -145,7 +161,12 @@ class WorkOrderStatusHistoryOut(BaseModel):
 class WorkOrderOut(BaseModel):
     id: int
     order_number: str
+    source_order_id: Optional[int] = None
+    source_order_code: Optional[str] = None
+    source_order_status: Optional[str] = None
+    source_order_customer: Optional[str] = None
     status: str
+    cancellation_reason: Optional[str] = None
     created_by_id: Optional[int] = None
     created_by_email: Optional[str] = None
     assigned_operario_id: Optional[int] = None
@@ -212,9 +233,43 @@ def _reserved_qty_for_sku_excluding_order(sku: str, exclude_order_id: int, db: S
 
 
 def _next_order_number(db: Session) -> str:
-    """Genera el próximo número de pedido correlativo: WO-0001, WO-0002, ..."""
-    count = db.query(WorkOrder).count()
-    return f"WO-{count + 1:04d}"
+    """Genera el próximo número de pedido correlativo único: WO-0001, WO-0002, ..."""
+    return next_work_order_number(db)
+
+
+def _resolve_source_order(
+    db: Session,
+    order_id: Optional[int] = None,
+    order_ref: Optional[str] = None,
+) -> Optional[Order]:
+    """Resuelve la orden asociada por ID interno, código ORD-XXXX o source_external_id."""
+    if order_id is not None:
+        return db.query(Order).filter(Order.id == order_id).first()
+    clean = (order_ref or "").strip()
+    if not clean:
+        return None
+    stripped = clean.lstrip("#").strip()
+    found = db.query(Order).filter(
+        or_(
+            func.lower(Order.external_order_id) == clean.lower(),
+            func.lower(Order.source_external_id) == clean.lower(),
+        )
+    ).first()
+    if not found and stripped != clean:
+        found = db.query(Order).filter(
+            or_(
+                func.lower(Order.external_order_id) == stripped.lower(),
+                func.lower(Order.source_external_id) == stripped.lower(),
+            )
+        ).first()
+    if not found and stripped.isdigit():
+        num = int(stripped)
+        found = db.query(Order).filter(Order.id == num).first()
+        if not found:
+            found = db.query(Order).filter(
+                func.lower(Order.external_order_id) == f"ord-{num:04d}"
+            ).first()
+    return found
 
 
 def _available_qty(product: ProductInventory, db: Session) -> int:
@@ -338,10 +393,23 @@ def _enrich_work_order(wo: WorkOrder, db: Session) -> WorkOrderOut:
         WorkOrderStatusHistoryOut.model_validate(h) for h in (wo.status_history or [])
     ]
 
+    source_order = wo.source_order
+    if source_order is None and wo.source_order_id is not None:
+        source_order = db.query(Order).filter(Order.id == wo.source_order_id).first()
+
+    source_code = wo.source_order_code or (source_order.external_order_id if source_order else None)
+    source_status = normalize_order_status(source_order.status) if source_order else None
+    source_customer = source_order.customer_name if source_order else None
+
     return WorkOrderOut(
         id=wo.id,
         order_number=wo.order_number,
+        source_order_id=wo.source_order_id,
+        source_order_code=source_code,
+        source_order_status=source_status,
+        source_order_customer=source_customer,
         status=wo.status,
+        cancellation_reason=wo.cancellation_reason,
         created_by_id=wo.created_by_id,
         created_by_email=wo.created_by_email,
         assigned_operario_id=wo.assigned_operario_id,
@@ -372,18 +440,25 @@ def _enrich_work_order(wo: WorkOrder, db: Session) -> WorkOrderOut:
 def list_work_orders(
     status: Optional[str] = None,
     assigned_to: Optional[str] = None,  # email o ID del operario asignado
+    source_order_id: Optional[int] = None,
+    source_order_code: Optional[str] = None,
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Retorna todos los pedidos de bodega, opcionalmente filtrados por status
-    y/o por operario asignado.
+    Retorna todos los pedidos de bodega, opcionalmente filtrados por status,
+    operario asignado y/o orden padre asociada.
     - Si el usuario es 'operario', solo visualiza pedidos asignados directamente a él
       o pedidos que él haya despachado.
     - Supervisores y administradores pueden ver todos los pedidos y filtrar libremente.
     """
     q = db.query(WorkOrder)
+
+    if source_order_id is not None:
+        q = q.filter(WorkOrder.source_order_id == source_order_id)
+    if source_order_code and source_order_code.strip():
+        q = q.filter(func.lower(WorkOrder.source_order_code) == source_order_code.strip().lower())
 
     if status:
         if "," in status:
@@ -481,13 +556,40 @@ def create_work_order(
     current_user: User = Depends(require_supervisor_or_admin),
 ):
     """
-    El Supervisor crea un pedido seleccionando SKUs ya existentes.
+    El Supervisor crea un pedido vinculado OBLIGATORIAMENTE a una Orden existente.
+    - Ningún pedido puede crearse sin una orden válida y abierta (ni por UI ni por API directa).
     - Sin operario asignado: estado inicial = 'por_asignar'
     - Con operario asignado: estado inicial = 'pending'
     - Valida que el operario exista y esté activo.
     - Valida disponibilidad de stock físico para cada SKU.
     """
-    # Validar operario
+    # 1. Validación estricta y obligatoria de la orden padre (Sección 3.2)
+    req_order_id = payload.source_order_id if payload.source_order_id is not None else payload.order_id
+    req_order_ref = (payload.source_order_code or payload.order_ref or "").strip() or None
+    if req_order_id is None and not req_order_ref:
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Es obligatorio seleccionar un número de orden antes de continuar. Todos los pedidos deben estar asociados a una orden.",
+        )
+
+    source_order = _resolve_source_order(db, order_id=req_order_id, order_ref=req_order_ref)
+    if source_order is None:
+        raise HTTPException(
+            http_status.HTTP_404_NOT_FOUND,
+            detail=f"La orden '{req_order_ref or req_order_id}' no existe. Selecciona un número de orden válido.",
+        )
+
+    source_status = normalize_order_status(source_order.status)
+    if source_status in ("cancelled", "completed"):
+        raise HTTPException(
+            http_status.HTTP_409_CONFLICT,
+            detail=(
+                f"No se pueden crear pedidos para la orden {source_order.external_order_id} "
+                f"porque se encuentra en estado '{order_status_label_es(source_status)}'."
+            ),
+        )
+
+    # 2. Validar operario
     op_user = _validate_and_get_operario(
         db, payload.assigned_operario_id, payload.assigned_operario_email
     )
@@ -526,6 +628,8 @@ def create_work_order(
 
     wo = WorkOrder(
         order_number=_next_order_number(db),
+        source_order_id=source_order.id,
+        source_order_code=source_order.external_order_id,
         status=initial_status,
         created_by_id=current_user.id,
         created_by_email=current_user.email,
@@ -544,28 +648,54 @@ def create_work_order(
             quantity=item.quantity,
         ))
 
-    _record_status_change(wo, None, wo.status, current_user, db, notes="Pedido creado")
+    _record_status_change(
+        wo, None, wo.status, current_user, db,
+        notes=f"Pedido creado para la orden {source_order.external_order_id}",
+    )
     total_units = sum(item.quantity for item, _ in enriched_items)
+    items_summary = ", ".join(f"{product.product_name} ({item.sku}) ×{item.quantity}" for item, product in enriched_items)
     record_audit_log(
         db,
         current_user,
         action_type="work_order_created",
         description=(
             f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
-            f"creó el pedido {wo.order_number} con {total_units} unidad(es) ({len(enriched_items)} SKU)."
+            f"creó el pedido {wo.order_number} asociado a la orden {source_order.external_order_id} "
+            f"con {total_units} unidad(es): {items_summary}."
         ),
         entity_type="work_order",
         entity_id=str(wo.id),
-        entity_name=wo.order_number,
+        entity_name=f"{wo.order_number} ({source_order.external_order_id})",
         quantity_delta=total_units,
-        metadata={"order_number": wo.order_number, "status": wo.status, "assigned_to": wo.assigned_operario_email},
+        order_id=source_order.id,
+        order_code=source_order.external_order_id,
+        work_order_id=wo.id,
+        work_order_number=wo.order_number,
+        metadata={
+            "order_number": wo.order_number,
+            "source_order_id": source_order.id,
+            "source_order_code": source_order.external_order_id,
+            "status": wo.status,
+            "assigned_to": wo.assigned_operario_email,
+            "items": [{"sku": item.sku, "product_name": product.product_name, "quantity": item.quantity} for item, product in enriched_items],
+        },
     )
 
     db.flush()
     sync_inventory_stock_statuses(db, [item.sku for item, _ in enriched_items])
+    sync_order_status_from_work_orders(
+        db,
+        source_order.id,
+        actor=current_user,
+        trigger_work_order=wo,
+        trigger_note=f"Pedido {wo.order_number} creado",
+    )
     db.commit()
     db.refresh(wo)
-    logger.info("📦 Pedido creado: %s status=%s operario=%s", wo.order_number, wo.status, wo.assigned_operario_email)
+    logger.info(
+        "📦 Pedido creado: %s (orden=%s) status=%s operario=%s",
+        wo.order_number, source_order.external_order_id, wo.status, wo.assigned_operario_email,
+    )
     return _enrich_work_order(wo, db)
 
 
@@ -716,28 +846,44 @@ def update_work_order(
     if wo.status == "dispatched" and old_status != "dispatched":
         _apply_dispatch_stock_deduction(wo, current_user, db)
 
+    if wo.status == "cancelled" and payload.cancellation_reason:
+        wo.cancellation_reason = payload.cancellation_reason.strip() or None
+
     if wo.status != old_status:
+        cancel_note = f" (Motivo: {wo.cancellation_reason})" if wo.status == "cancelled" and wo.cancellation_reason else ""
         _record_status_change(
             wo, old_status, wo.status, current_user, db,
-            notes=f"Estado actualizado por {current_user.email}",
+            notes=f"Estado actualizado por {current_user.email}{cancel_note}",
         )
         total_units_wo = sum(it.quantity for it in wo.items)
         action_key = "work_order_dispatched" if wo.status == "dispatched" else (
             "work_order_cancelled" if wo.status == "cancelled" else "work_order_updated"
         )
+        ord_suffix = f" (Orden {wo.source_order_code})" if wo.source_order_code else ""
         record_audit_log(
             db,
             current_user,
             action_type=action_key,
             description=(
                 f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
-                f"actualizó el pedido {wo.order_number} de '{old_status}' a '{wo.status}' ({total_units_wo} uds)."
+                f"actualizó el pedido {wo.order_number}{ord_suffix} de '{old_status}' a '{wo.status}' "
+                f"({total_units_wo} uds).{cancel_note}"
             ),
             entity_type="work_order",
             entity_id=str(wo.id),
-            entity_name=wo.order_number,
+            entity_name=f"{wo.order_number}" + (f" ({wo.source_order_code})" if wo.source_order_code else ""),
             quantity_delta=-total_units_wo if wo.status == "dispatched" else None,
-            metadata={"order_number": wo.order_number, "from_status": old_status, "to_status": wo.status},
+            order_id=wo.source_order_id,
+            order_code=wo.source_order_code,
+            work_order_id=wo.id,
+            work_order_number=wo.order_number,
+            metadata={
+                "order_number": wo.order_number,
+                "source_order_code": wo.source_order_code,
+                "from_status": old_status,
+                "to_status": wo.status,
+                "reason": wo.cancellation_reason,
+            },
         )
     elif wo.assigned_operario_email != old_operario or payload.items is not None:
         if wo.assigned_operario_email != old_operario:
@@ -751,12 +897,17 @@ def update_work_order(
             action_type="work_order_updated",
             description=(
                 f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
-                f"editó el pedido {wo.order_number}."
+                f"editó el pedido {wo.order_number}"
+                + (f" (Orden {wo.source_order_code})." if wo.source_order_code else ".")
             ),
             entity_type="work_order",
             entity_id=str(wo.id),
-            entity_name=wo.order_number,
-            metadata={"order_number": wo.order_number, "assigned_to": wo.assigned_operario_email},
+            entity_name=f"{wo.order_number}" + (f" ({wo.source_order_code})" if wo.source_order_code else ""),
+            order_id=wo.source_order_id,
+            order_code=wo.source_order_code,
+            work_order_id=wo.id,
+            work_order_number=wo.order_number,
+            metadata={"order_number": wo.order_number, "source_order_code": wo.source_order_code, "assigned_to": wo.assigned_operario_email},
         )
 
     old_skus = [it.sku for it in wo.items]
@@ -764,6 +915,14 @@ def update_work_order(
         old_skus = list(set(old_skus + [it.sku for it in payload.items]))
     db.flush()
     sync_inventory_stock_statuses(db, old_skus)
+    if wo.status != old_status:
+        sync_order_status_from_work_orders(
+            db,
+            wo.source_order_id,
+            actor=current_user,
+            trigger_work_order=wo,
+            trigger_note=f"Pedido {wo.order_number} cambió a '{wo.status}'",
+        )
     db.commit()
     db.refresh(wo)
     logger.info("✏️ Pedido %s actualizado: status=%s operario=%s", wo.order_number, wo.status, wo.assigned_operario_email)
@@ -827,17 +986,101 @@ def assign_work_order(
         action_type="work_order_assigned",
         description=(
             f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
-            f"asignó el pedido {wo.order_number} a {format_user_display_name(op_user) if op_user else 'Sin asignar'}."
+            f"asignó el pedido {wo.order_number}"
+            + (f" (Orden {wo.source_order_code})" if wo.source_order_code else "")
+            + f" a {format_user_display_name(op_user) if op_user else 'Sin asignar'}."
         ),
         entity_type="work_order",
         entity_id=str(wo.id),
-        entity_name=wo.order_number,
-        metadata={"order_number": wo.order_number, "assigned_to": wo.assigned_operario_email},
+        entity_name=f"{wo.order_number}" + (f" ({wo.source_order_code})" if wo.source_order_code else ""),
+        order_id=wo.source_order_id,
+        order_code=wo.source_order_code,
+        work_order_id=wo.id,
+        work_order_number=wo.order_number,
+        metadata={"order_number": wo.order_number, "source_order_code": wo.source_order_code, "assigned_to": wo.assigned_operario_email},
     )
 
     db.commit()
     db.refresh(wo)
     logger.info("👤 Pedido %s asignado a %s (status: %s)", wo.order_number, wo.assigned_operario_email, wo.status)
+    return _enrich_work_order(wo, db)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POST /api/v1/work-orders/{id}/start-preparation (iniciar picking → Orden En proceso)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/{order_id}/start-preparation",
+    response_model=WorkOrderOut,
+    summary="Iniciar preparación/picking de un pedido (actualiza automáticamente la Orden a En proceso)",
+)
+def start_work_order_preparation(
+    order_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Marca el pedido como 'in_preparation' cuando el operario comienza el picking
+    y sincroniza automáticamente la orden asociada al estado 'processing' (En proceso).
+    """
+    wo = db.query(WorkOrder).filter(WorkOrder.id == order_id).first()
+    if not wo:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, detail=f"Pedido {order_id} no encontrado")
+
+    if current_user.role == "operario":
+        is_assigned = (
+            wo.assigned_operario_id == current_user.id
+            or wo.assigned_operario_email == current_user.email
+        )
+        if not is_assigned:
+            raise HTTPException(
+                http_status.HTTP_403_FORBIDDEN,
+                detail="No tienes permisos para iniciar preparación de este pedido",
+            )
+
+    if wo.status in ("dispatched", "completed", "cancelled"):
+        raise HTTPException(
+            http_status.HTTP_409_CONFLICT,
+            detail=f"El pedido {wo.order_number} ya está en estado '{wo.status}'",
+        )
+
+    old_status = wo.status
+    if wo.status in ("pending", "assigned", "por_asignar"):
+        wo.status = "in_preparation"
+        _record_status_change(
+            wo, old_status, "in_preparation", current_user, db,
+            notes=f"Preparación iniciada por {current_user.email}",
+        )
+        record_audit_log(
+            db,
+            current_user,
+            action_type="work_order_updated",
+            description=(
+                f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+                f"inició la preparación del pedido {wo.order_number}"
+                + (f" (Orden {wo.source_order_code})." if wo.source_order_code else ".")
+            ),
+            entity_type="work_order",
+            entity_id=str(wo.id),
+            entity_name=f"{wo.order_number}" + (f" ({wo.source_order_code})" if wo.source_order_code else ""),
+            order_id=wo.source_order_id,
+            order_code=wo.source_order_code,
+            work_order_id=wo.id,
+            work_order_number=wo.order_number,
+            metadata={"from_status": old_status, "to_status": "in_preparation"},
+        )
+
+    db.flush()
+    sync_order_status_from_work_orders(
+        db,
+        wo.source_order_id,
+        actor=current_user,
+        trigger_work_order=wo,
+        trigger_note=f"Preparación iniciada en pedido {wo.order_number}",
+    )
+    db.commit()
+    db.refresh(wo)
     return _enrich_work_order(wo, db)
 
 
@@ -964,20 +1207,26 @@ def dispatch_work_order(
             notes=f"Pedido despachado por {current_user.email}{table_note}",
         )
         total_dispatched_units = sum(it.quantity for it in wo.items)
+        ord_suffix = f" (Orden {wo.source_order_code})" if wo.source_order_code else ""
         record_audit_log(
             db,
             current_user,
             action_type="work_order_dispatched",
             description=(
                 f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
-                f"completó y despachó el pedido {wo.order_number} ({total_dispatched_units} uds{table_note})."
+                f"completó y despachó el pedido {wo.order_number}{ord_suffix} ({total_dispatched_units} uds{table_note})."
             ),
             entity_type="work_order",
             entity_id=str(wo.id),
-            entity_name=wo.order_number,
+            entity_name=f"{wo.order_number}" + (f" ({wo.source_order_code})" if wo.source_order_code else ""),
             quantity_delta=-total_dispatched_units,
+            order_id=wo.source_order_id,
+            order_code=wo.source_order_code,
+            work_order_id=wo.id,
+            work_order_number=wo.order_number,
             metadata={
                 "order_number": wo.order_number,
+                "source_order_code": wo.source_order_code,
                 "units": total_dispatched_units,
                 "packing_table": payload.packing_table_code.strip().upper() if payload and payload.packing_table_code else None,
             },
@@ -985,6 +1234,13 @@ def dispatch_work_order(
 
         db.flush()
         sync_inventory_stock_statuses(db, [it.sku for it in wo.items])
+        sync_order_status_from_work_orders(
+            db,
+            wo.source_order_id,
+            actor=current_user,
+            trigger_work_order=wo,
+            trigger_note=f"Pedido {wo.order_number} completado y despachado",
+        )
         db.commit()
         db.refresh(wo)
         logger.info("✅ Pedido despachado: %s por %s", wo.order_number, current_user.email)
@@ -1010,12 +1266,13 @@ def dispatch_work_order(
 )
 def cancel_work_order(
     order_id: int,
+    payload: Optional[CancelWorkOrderIn] = Body(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_supervisor_or_admin),
 ):
     """
-    Cancela un pedido. Libera automáticamente la reserva de stock.
-    No se puede cancelar un pedido ya despachado.
+    Cancela un pedido. Libera automáticamente la reserva de stock y recalcula
+    el estado de la orden asociada. No se puede cancelar un pedido ya despachado.
     """
     wo = db.query(WorkOrder).filter(WorkOrder.id == order_id).first()
     if not wo:
@@ -1025,29 +1282,51 @@ def cancel_work_order(
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="No se puede cancelar un pedido ya despachado")
     if wo.status == "cancelled":
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="El pedido ya se encuentra cancelado")
+
+    reason = (payload.reason or "").strip() if payload and payload.reason else None
     old_status = wo.status
     wo.status = "cancelled"
+    wo.cancellation_reason = reason
     wo.cancelled_at = datetime.now(timezone.utc)
     wo.cancelled_by_id = current_user.id
     wo.cancelled_by_email = current_user.email
 
-    _record_status_change(wo, old_status, "cancelled", current_user, db, notes="Pedido cancelado por supervisor")
+    note_txt = f"Pedido cancelado por supervisor. Motivo: {reason}" if reason else "Pedido cancelado por supervisor"
+    _record_status_change(wo, old_status, "cancelled", current_user, db, notes=note_txt)
+    ord_suffix = f" (Orden {wo.source_order_code})" if wo.source_order_code else ""
+    reason_suffix = f" Motivo: {reason}." if reason else ""
     record_audit_log(
         db,
         current_user,
         action_type="work_order_cancelled",
         description=(
             f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
-            f"canceló el pedido {wo.order_number}."
+            f"canceló el pedido {wo.order_number}{ord_suffix}.{reason_suffix}"
         ),
         entity_type="work_order",
         entity_id=str(wo.id),
-        entity_name=wo.order_number,
-        metadata={"order_number": wo.order_number, "previous_status": old_status},
+        entity_name=f"{wo.order_number}" + (f" ({wo.source_order_code})" if wo.source_order_code else ""),
+        order_id=wo.source_order_id,
+        order_code=wo.source_order_code,
+        work_order_id=wo.id,
+        work_order_number=wo.order_number,
+        metadata={
+            "order_number": wo.order_number,
+            "source_order_code": wo.source_order_code,
+            "previous_status": old_status,
+            "reason": reason,
+        },
     )
 
     db.flush()
     sync_inventory_stock_statuses(db, [it.sku for it in wo.items])
+    sync_order_status_from_work_orders(
+        db,
+        wo.source_order_id,
+        actor=current_user,
+        trigger_work_order=wo,
+        trigger_note=note_txt,
+    )
     db.commit()
     db.refresh(wo)
     logger.info("❌ Pedido cancelado: %s por %s", wo.order_number, current_user.email)

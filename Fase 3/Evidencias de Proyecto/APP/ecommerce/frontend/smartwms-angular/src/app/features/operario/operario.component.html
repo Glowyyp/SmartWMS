@@ -50,8 +50,15 @@
             @for (order of pendingOrders(); track order.id) {
               <div class="mob-order-card" (click)="selectOrder(order)" [id]="'order-card-' + order.id">
                 <div class="mob-order-top">
-                  <code class="mob-order-num">{{ order.order_number }}</code>
-                  <span class="mob-order-badge pending">Pendiente</span>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <code class="mob-order-num">{{ order.order_number }}</code>
+                    @if (order.source_order_code) {
+                      <span class="mob-item-tag" style="background:rgba(99,102,241,0.18); color:#c7d2fe;">
+                        Orden {{ order.source_order_code }}
+                      </span>
+                    }
+                  </div>
+                  <span class="mob-order-badge pending">{{ getOperarioStatusLabel(order.status) }}</span>
                 </div>
                 <div class="mob-order-meta">
                   <span><mat-icon>inventory_2</mat-icon> {{ order.items.length }} SKU(s)</span>
@@ -84,8 +91,16 @@
               <mat-icon>arrow_back</mat-icon>
             </button>
             <div>
-              <h1 class="mob-panel-title">{{ selectedOrder()!.order_number }}</h1>
+              <h1 class="mob-panel-title">
+                {{ selectedOrder()!.order_number }}
+                @if (selectedOrder()!.source_order_code) {
+                  <span class="mob-item-tag" style="margin-left:6px; font-size:12px; background:rgba(99,102,241,0.2); color:#c7d2fe;">
+                    Orden {{ selectedOrder()!.source_order_code }}
+                  </span>
+                }
+              </h1>
               <p class="mob-panel-sub">
+                Estado: <strong>{{ getOperarioStatusLabel(selectedOrder()!.status) }}</strong> ·
                 Creado por: {{ selectedOrder()!.created_by_email ?? '—' }}
               </p>
             </div>

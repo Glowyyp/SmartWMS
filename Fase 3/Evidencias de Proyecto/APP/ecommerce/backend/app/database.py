@@ -116,6 +116,7 @@ def create_tables() -> None:
         user_session,
         audit_log,
         stock_adjustment,
+        sequence,
         work_order,
         warehouse,
     )
@@ -123,9 +124,9 @@ def create_tables() -> None:
     migrate_schema()
 
 
-# Columnas agregadas después de la creación inicial de la tabla 'users'.
+# Columnas agregadas después de la creación inicial de las tablas.
 # create_all() no altera tablas existentes, por eso se agregan aquí de forma
-# idempotente (solo ADD COLUMN; nunca se borran ni modifican datos).
+# idempotente (solo ADD COLUMN; nunca se borran ni modifican datos históricos).
 _SCHEMA_MIGRATIONS: dict[str, dict[str, str]] = {
     "users": {
         "mfa_enabled":            "BOOLEAN NOT NULL DEFAULT 0",
@@ -146,9 +147,27 @@ _SCHEMA_MIGRATIONS: dict[str, dict[str, str]] = {
     },
     "orders": {
         "payment_status":         "VARCHAR(30) NOT NULL DEFAULT 'pending'",
+        "source_external_id":     "VARCHAR(100)",
+        "status_reason":          "TEXT",
+        "status_updated_by_id":   "INTEGER",
+        "status_updated_by_name": "VARCHAR(200)",
+        "status_updated_at":      "TIMESTAMP",
+        "completed_at":           "TIMESTAMP",
+        "cancelled_at":           "TIMESTAMP",
+    },
+    "work_orders": {
+        "source_order_id":        "INTEGER REFERENCES orders(id)",
+        "source_order_code":      "VARCHAR(100)",
+        "cancellation_reason":    "TEXT",
     },
     "work_order_items": {
         "product_id":             "INTEGER",
+    },
+    "audit_logs": {
+        "order_id":               "INTEGER",
+        "order_code":             "VARCHAR(100)",
+        "work_order_id":          "INTEGER",
+        "work_order_number":      "VARCHAR(30)",
     },
 }
 

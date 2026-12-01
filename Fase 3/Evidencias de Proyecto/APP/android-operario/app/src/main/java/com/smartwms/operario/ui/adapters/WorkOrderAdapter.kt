@@ -4,8 +4,10 @@
 package com.smartwms.operario.ui.adapters
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
+import com.smartwms.operario.data.api.OrderStatusUiHelper
 import com.smartwms.operario.data.api.WorkOrder
 import com.smartwms.operario.databinding.ItemWorkOrderBinding
 import java.text.SimpleDateFormat
@@ -25,13 +27,15 @@ class WorkOrderAdapter(
         fun bind(order: WorkOrder) {
             binding.tvOrderNumber.text = order.orderNumber
 
-            val statusLabel = when (order.status) {
-                "pending"    -> "Pendiente"
-                "dispatched" -> "Despachado"
-                "cancelled"  -> "Cancelado"
-                else         -> order.status
+            binding.tvOrderStatus.text = OrderStatusUiHelper.workOrderStatusLabel(order.status)
+
+            if (!order.sourceOrderCode.isNullOrBlank()) {
+                binding.tvSourceOrderCode.visibility = View.VISIBLE
+                val customerPart = order.sourceOrderCustomer?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                binding.tvSourceOrderCode.text = "Orden: ${order.sourceOrderCode}$customerPart"
+            } else {
+                binding.tvSourceOrderCode.visibility = View.GONE
             }
-            binding.tvOrderStatus.text = statusLabel
 
             binding.tvCreatedBy.text = "Creado por: ${order.createdByEmail ?: "—"}"
 

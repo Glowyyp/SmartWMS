@@ -133,6 +133,28 @@ export class OperarioComponent implements OnInit, OnDestroy {
   // ── DESPACHO ──────────────────────────────────────────────────────────────
   selectOrder(order: WorkOrder): void {
     this.selectedOrder.set(order);
+    if (order.status === 'pending' || order.status === 'assigned') {
+      this.workOrdersService.startPreparation(order.id).subscribe({
+        next: updated => {
+          if (this.selectedOrder()?.id === updated.id) {
+            this.selectedOrder.set(updated);
+          }
+          this.pendingOrders.update(list => list.map(o => o.id === updated.id ? updated : o));
+        },
+        error: () => { /* mantener vista actual aunque falle el cambio optimista */ },
+      });
+    }
+  }
+
+  getOperarioStatusLabel(status: string): string {
+    const map: Record<string, string> = {
+      pending: 'Pendiente',
+      assigned: 'Asignado',
+      in_preparation: 'En preparación',
+      in_progress: 'En proceso',
+      dispatched: 'Despachado',
+    };
+    return map[(status || '').toLowerCase()] ?? status;
   }
 
   backToList(): void {

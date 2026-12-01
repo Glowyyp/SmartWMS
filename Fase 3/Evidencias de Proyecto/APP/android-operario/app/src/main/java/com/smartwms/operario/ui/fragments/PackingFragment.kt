@@ -83,9 +83,10 @@ class PackingFragment : Fragment() {
                     navigateBackSafely()
                 }
 
+                val ordLine = dispatched.sourceOrderCode?.let { "\nOrden asociada: $it" } ?: ""
                 AlertDialog.Builder(requireContext())
                     .setTitle("✅ Pedido Finalizado")
-                    .setMessage("El pedido ${dispatched.orderNumber} ha sido completado y despachado exitosamente.\n\nEl stock físico ha sido descontado.")
+                    .setMessage("El pedido ${dispatched.orderNumber}$ordLine ha sido completado y despachado exitosamente.\n\nEl stock físico ha sido descontado y la orden fue sincronizada.")
                     .setCancelable(false)
                     .setPositiveButton("Volver al Inicio") { _, _ ->
                         orderVm.clearDispatchResult()
@@ -109,7 +110,7 @@ class PackingFragment : Fragment() {
 
         binding.btnClosePacking.setOnClickListener {
             val order = orderVm.selectedOrder.value
-            if (order != null && (order.status == "pending" || order.status == "assigned")) {
+            if (order != null && order.isActiveForPicking()) {
                 qrLauncher.launch(
                     SmartCaptureActivity.buildScanOptions("Escanea el código de la Mesa (QR o Barras)")
                 )
@@ -122,7 +123,7 @@ class PackingFragment : Fragment() {
 
         binding.btnManualPacking.setOnClickListener {
             val order = orderVm.selectedOrder.value
-            if (order != null && (order.status == "pending" || order.status == "assigned")) {
+            if (order != null && order.isActiveForPicking()) {
                 showManualTableDialog()
             } else {
                 Toast.makeText(requireContext(), "No hay pedido pendiente para cerrar.", Toast.LENGTH_SHORT).show()
@@ -175,7 +176,8 @@ class PackingFragment : Fragment() {
                 binding.btnManualPacking.isEnabled = true
                 binding.btnManualPacking.visibility = View.VISIBLE
                 binding.btnClosePacking.text = "📷 Escanear Mesa"
-                "📋 Pedido ${order.orderNumber} — Todos los productos recolectados.\n\nEscanea o ingresa la mesa para finalizar."
+                val ordTag = order.sourceOrderCode?.let { " · Orden $it" } ?: ""
+                "📋 Pedido ${order.orderNumber}$ordTag — Todos los productos recolectados.\n\nEscanea o ingresa la mesa para finalizar."
             }
         }
         binding.tvPackingStatus.text = statusLabel

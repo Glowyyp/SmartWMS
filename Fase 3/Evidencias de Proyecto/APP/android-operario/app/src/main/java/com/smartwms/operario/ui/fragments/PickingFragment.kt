@@ -156,7 +156,7 @@ class PickingFragment : Fragment() {
 
         // Pedido seleccionado → cambiar entre vistas
         orderVm.selectedOrder.observe(viewLifecycleOwner) { order ->
-            if (order == null || order.status != "pending") {
+            if (order == null || !order.isActiveForPicking()) {
                 showOrdersList()
             } else {
                 showOrderDetail(order)
@@ -167,7 +167,7 @@ class PickingFragment : Fragment() {
         orderVm.pickedSkus.observe(viewLifecycleOwner) { pickedMap ->
             val order = orderVm.selectedOrder.value
             if (order != null) {
-                if (orderVm.isPickingComplete() && order.status == "pending") {
+                if (orderVm.isPickingComplete() && order.isActiveForPicking()) {
                     // Si al abrir la vista ya está completo, redirigir directo
                     findNavController().popBackStack(R.id.homeFragment, false)
                     findNavController().navigate(R.id.packingFragment)
@@ -219,7 +219,8 @@ class PickingFragment : Fragment() {
         binding.layoutOrdersList.visibility   = View.GONE
         binding.layoutOrderDetail.visibility  = View.VISIBLE
 
-        binding.tvOrderId.text = order.orderNumber
+        val orderCodeLabel = order.sourceOrderCode?.let { "\nOrden: $it" } ?: ""
+        binding.tvOrderId.text = "Pedido: ${order.orderNumber}$orderCodeLabel"
 
         val pickedMap = orderVm.pickedSkus.value ?: emptyMap()
         renderPickingList(order, pickedMap)
@@ -477,9 +478,9 @@ class PickingFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        // Si el pedido seleccionado ya no está pendiente o fue completado/despachado, limpiar selección
+        // Si el pedido seleccionado ya no está activo o fue completado/despachado, limpiar selección
         val current = orderVm.selectedOrder.value
-        if (current != null && current.status != "pending") {
+        if (current != null && !current.isActiveForPicking()) {
             orderVm.clearSelectedOrder()
         }
         orderVm.loadPendingOrders()

@@ -167,3 +167,67 @@ option {
   from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }
 }
+
+// ─── Vinculación Órdenes <-> Pedidos (estilos compartidos) ─────────────────
+.chip-orange { background: rgba(249, 115, 22, 0.18); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.35); }
+.mandatory-tag {
+  margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+  background: rgba(239, 68, 68, 0.18); color: #fca5a5;
+}
+.linked-count-pill {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  background: rgba(148, 163, 184, 0.14); color: #94a3b8;
+  &.has-items { background: rgba(99, 102, 241, 0.2); color: #c7d2fe; }
+}
+.order-code-jump-btn, .code-link-btn {
+  display: inline-flex; align-items: center; gap: 4px; border: 1px solid rgba(99, 102, 241, 0.42);
+  background: rgba(99, 102, 241, 0.16); color: #c7d2fe; border-radius: 7px; padding: 2px 8px;
+  cursor: pointer; font-weight: 600; font-size: 12.5px; transition: background 0.15s, border-color 0.15s;
+  mat-icon { font-size: 14px; width: 14px; height: 14px; }
+  &:hover { background: rgba(99, 102, 241, 0.32); border-color: #818cf8; color: #fff; }
+  &.order-link { border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); color: #7dd3fc; }
+}
+.linked-order-banner {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px; display: flex; align-items: center;
+  justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.4); color: #bbf7d0;
+}
+.linked-order-info { display: flex; align-items: center; gap: 8px; font-size: 13px; mat-icon { color: #4ade80; } }
+.order-required-hint, .order-reason-banner {
+  margin-top: 10px; padding: 9px 12px; border-radius: 9px; display: flex; align-items: center; gap: 8px;
+  font-size: 12.5px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a;
+  mat-icon { font-size: 18px; width: 18px; height: 18px; flex-shrink: 0; }
+}
+.order-linked-wos, .order-history-mini {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.order-subblock-title {
+  display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: #a5b4fc; margin-bottom: 8px;
+  mat-icon { font-size: 16px; width: 16px; height: 16px; }
+}
+.linked-wo-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.linked-wo-pill {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.04); color: #f8fafc;
+  cursor: pointer; font-size: 12px;
+  &:hover { border-color: rgba(99, 102, 241, 0.6); background: rgba(99, 102, 241, 0.14); }
+}
+.order-history-list { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow-y: auto; }
+.order-history-row {
+  display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: #cbd5e1;
+  padding-bottom: 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.wo-detail-modal { max-width: 640px; border-color: rgba(99, 102, 241, 0.45); }
+.wo-identifiers-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin-bottom: 12px;
+}
+.wo-id-box {
+  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px;
+  span { font-size: 11px; color: #94a3b8; }
+}
+.wo-meta-list {
+  display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: #cbd5e1;
+  div { display: flex; justify-content: space-between; gap: 10px; }
+  span { color: #94a3b8; }
+}

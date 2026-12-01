@@ -10,6 +10,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.navigation.fragment.findNavController
 import com.smartwms.operario.R
+import com.smartwms.operario.data.api.OrderStatusUiHelper
 import com.smartwms.operario.databinding.FragmentOrderDetailBinding
 import com.smartwms.operario.ui.OrderTimeHelper
 import com.smartwms.operario.ui.OrderViewModel
@@ -45,7 +46,25 @@ class OrderDetailFragment : Fragment() {
             val order = orders.find { it.id == orderIdArg }
             if (order != null) {
                 binding.tvDetailTitle.text = "Pedido ${order.orderNumber}"
-                
+                binding.tvDetailWoNumber.text = order.orderNumber
+
+                val srcCode = order.sourceOrderCode
+                if (!srcCode.isNullOrBlank()) {
+                    binding.tvDetailSourceOrder.text = "$srcCode ↗"
+                    binding.tvDetailSourceOrder.setTextColor(0xFF7DD3FC.toInt())
+                    binding.tvDetailSourceOrder.setOnClickListener {
+                        val bundle = Bundle().apply { putString("highlightOrderCode", srcCode) }
+                        findNavController().navigate(R.id.ordersFragment, bundle)
+                    }
+                } else {
+                    binding.tvDetailSourceOrder.text = "Histórico"
+                    binding.tvDetailSourceOrder.setTextColor(0xFF64748B.toInt())
+                    binding.tvDetailSourceOrder.setOnClickListener(null)
+                }
+
+                val respEmail = order.dispatchedByEmail ?: order.assignedOperarioEmail ?: order.createdByEmail ?: "Sin asignar"
+                binding.tvDetailResponsible.text = "Responsable: $respEmail"
+
                 // Estado
                 when (order.status) {
                     "dispatched" -> {
@@ -57,9 +76,16 @@ class OrderDetailFragment : Fragment() {
                         binding.tvDetailStatus.setTextColor(0xFFf87171.toInt())
                     }
                     else -> {
-                        binding.tvDetailStatus.text = "● ${order.status}"
+                        binding.tvDetailStatus.text = "● ${OrderStatusUiHelper.workOrderStatusLabel(order.status)}"
                         binding.tvDetailStatus.setTextColor(0xFFfbbf24.toInt())
                     }
+                }
+
+                if (!order.cancellationReason.isNullOrBlank()) {
+                    binding.tvDetailCancelReason.visibility = View.VISIBLE
+                    binding.tvDetailCancelReason.text = "Motivo cancelación: ${order.cancellationReason}"
+                } else {
+                    binding.tvDetailCancelReason.visibility = View.GONE
                 }
 
                 binding.tvDetailCreated.text = formatDateTime(order.createdAt)

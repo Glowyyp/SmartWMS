@@ -103,6 +103,8 @@ class DailyActivityPoint(BaseModel):
 class CompletedOrderSummaryOut(BaseModel):
     id: int
     order_number: str
+    source_order_id: Optional[int] = None
+    source_order_code: Optional[str] = None
     status: str
     created_at: datetime
     dispatched_at: Optional[datetime] = None
@@ -124,6 +126,10 @@ class AuditLogOut(BaseModel):
     entity_type: Optional[str] = None
     entity_id: Optional[str] = None
     entity_name: Optional[str] = None
+    order_id: Optional[int] = None
+    order_code: Optional[str] = None
+    work_order_id: Optional[int] = None
+    work_order_number: Optional[str] = None
     quantity_delta: Optional[int] = None
     created_at: datetime
 
@@ -472,6 +478,10 @@ def _serialize_audit_log(entry: AuditLog) -> AuditLogOut:
         entity_type=entry.entity_type,
         entity_id=entry.entity_id,
         entity_name=entry.entity_name,
+        order_id=entry.order_id,
+        order_code=entry.order_code,
+        work_order_id=entry.work_order_id,
+        work_order_number=entry.work_order_number,
         quantity_delta=entry.quantity_delta,
         created_at=_as_utc(entry.created_at) or datetime.now(timezone.utc),
     )
@@ -619,6 +629,7 @@ def _compute_product_demand(
                 "product_name": hist_name,
                 "units_requested": qty,
                 "order_number": wo.order_number,
+                "source_order_code": wo.source_order_code or "",
                 "order_id": wo.id,
                 "requested_at": completed_at,
                 "period_label": period_cfg["label"],
@@ -870,6 +881,8 @@ def _build_audit_log_query(
     action_type: Optional[str] = None,
     user_id: Optional[int] = None,
     search: Optional[str] = None,
+    order_code: Optional[str] = None,
+    work_order_number: Optional[str] = None,
 ):
     q = db.query(AuditLog)
     if viewer.role != "admin":
@@ -880,6 +893,10 @@ def _build_audit_log_query(
         q = q.filter(AuditLog.action_type == action_type.strip().lower())
     if user_id is not None:
         q = q.filter(AuditLog.user_id == user_id)
+    if order_code and order_code.strip():
+        q = q.filter(AuditLog.order_code.ilike(f"%{order_code.strip()}%"))
+    if work_order_number and work_order_number.strip():
+        q = q.filter(AuditLog.work_order_number.ilike(f"%{work_order_number.strip()}%"))
     if search and search.strip():
         like_term = f"%{search.strip()}%"
         q = q.filter(
@@ -888,6 +905,8 @@ def _build_audit_log_query(
                 AuditLog.user_name.ilike(like_term),
                 AuditLog.entity_name.ilike(like_term),
                 AuditLog.action_type.ilike(like_term),
+                AuditLog.order_code.ilike(like_term),
+                AuditLog.work_order_number.ilike(like_term),
             )
         )
     return q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
@@ -1083,6 +1102,8 @@ def get_user_activity_detail(
         CompletedOrderSummaryOut(
             id=wo.id,
             order_number=wo.order_number,
+            source_order_id=wo.source_order_id,
+            source_order_code=wo.source_order_code,
             status=wo.status,
             created_at=_as_utc(wo.created_at) or completed_at,
             dispatched_at=_as_utc(wo.dispatched_at),
@@ -1156,6 +1177,8 @@ def list_audit_logs(
     action_type: Optional[str] = Query(default=None),
     user_id: Optional[int] = Query(default=None),
     search: Optional[str] = Query(default=None),
+    order_code: Optional[str] = Query(default=None, description="Filtrar eventos vinculados a un código de orden (ORD-XXXX)"),
+    work_order_number: Optional[str] = Query(default=None, description="Filtrar eventos vinculados a un pedido (WO-XXXX)"),
     limit: int = Query(default=150, ge=1, le=500),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_supervisor_or_admin),
@@ -1173,6 +1196,8 @@ def list_audit_logs(
             action_type=action_type,
             user_id=user_id,
             search=search,
+            order_code=order_code,
+            work_order_number=work_order_number,
         )
         .limit(limit)
         .all()
@@ -1325,6 +1350,7 @@ def export_activity_report(
     pedidos_headers = [
         "ID Pedido",
         "N° Pedido",
+        "N° Orden Asociada",
         "Estado",
         "Responsable Completado",
         "Rol Responsable",
@@ -1354,6 +1380,7 @@ def export_activity_report(
         pedidos_rows.append([
             wo.id,
             wo.order_number,
+            wo.source_order_code or "",
             wo.status,
             _display_name(perf_user) if perf_user else ("—" if not is_completed else "Usuario del sistema"),
             format_role_label(perf_user.role) if perf_user else "—",
@@ -1418,6 +1445,8 @@ def export_activity_report(
         "Tipo Acción",
         "Acción",
         "Descripción",
+        "N° Orden",
+        "N° Pedido",
         "Tipo Elemento",
         "ID Elemento",
         "Elemento Afectado",
@@ -1434,6 +1463,8 @@ def export_activity_report(
             a.action_type,
             ACTION_LABELS_ES.get(a.action_type, a.action_type),
             a.description,
+            a.order_code or "",
+            a.work_order_number or "",
             a.entity_type or "",
             a.entity_id or "",
             a.entity_name or "",
@@ -1615,6 +1646,7 @@ def export_activity_report(
         "Nombre Producto",
         "Unidades Solicitadas",
         "N° Pedido",
+        "N° Orden Asociada",
         "N° Pedidos Asociados",
         "Fecha de Solicitud",
         "Período de Análisis",
@@ -1626,6 +1658,7 @@ def export_activity_report(
             r["product_name"],
             r["units_requested"],
             r["order_number"],
+            r.get("source_order_code", ""),
             r["orders_count_sku"],
             format_iso_dt(r["requested_at"]),
             r["period_label"],

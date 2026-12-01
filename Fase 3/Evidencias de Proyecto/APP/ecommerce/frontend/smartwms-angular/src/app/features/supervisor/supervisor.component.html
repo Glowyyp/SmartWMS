@@ -73,21 +73,22 @@
   <!-- ── CONTENIDO PRINCIPAL ──────────────────────────────────────────────── -->
   <main class="main-content">
 
-    <!-- ── TAB 0: ÓRDENES (webhook) ────────────────────────────────────────── -->
+    <!-- ── TAB 0: ÓRDENES ─────────────────────────────────────────────────── -->
     @if (activeTab() === 0) {
       <section class="panel-section">
         <div class="section-header">
           <div>
             <h1 class="section-title">Monitor de Órdenes</h1>
-            <p class="section-subtitle">Actualización automática cada 30 segundos</p>
+            <p class="section-subtitle">Sincronización automática con Pedidos · Actualización cada 30s</p>
           </div>
           <div class="header-actions">
+            <input id="order-search-input" class="search-input" type="text" placeholder="Buscar ORD-XXXX o cliente..."
+              [ngModel]="orderSearch()" (ngModelChange)="orderSearch.set($event)" />
             <select id="order-status-filter" class="status-select" [(ngModel)]="selectedStatus" (ngModelChange)="onStatusFilter()">
               <option value="">Todos los estados</option>
-              <option value="received">Recibido</option>
-              <option value="processing">En proceso</option>
-              <option value="completed">Completado</option>
-              <option value="rejected">Rechazado</option>
+              @for (st of orderStatusOptions; track st.value) {
+                <option [value]="st.value">{{ st.label }}</option>
+              }
             </select>
             <button mat-flat-button color="primary" id="confirm-all-orders-btn"
               [disabled]="pendingOrderStatusCount() === 0 || savingOrderStatuses()"
@@ -98,8 +99,77 @@
             <button mat-stroked-button (click)="loadOrders()">
               <mat-icon>refresh</mat-icon> Actualizar
             </button>
+            <button mat-flat-button color="accent" id="btn-toggle-new-order" (click)="toggleCreateOrderForm()">
+              <mat-icon>{{ showCreateOrderForm() ? 'close' : 'add_circle' }}</mat-icon>
+              {{ showCreateOrderForm() ? 'Cerrar' : 'Nueva Orden' }}
+            </button>
           </div>
         </div>
+
+        <!-- Formulario rápido para crear Orden con código ORD-XXXX automático -->
+        @if (showCreateOrderForm()) {
+          <div class="add-product-form" id="create-manual-order-form">
+            <h2 class="form-title"><mat-icon>receipt_long</mat-icon> Nueva Orden (Código ORD-XXXX automático)</h2>
+            <div class="form-grid">
+              <div class="form-field">
+                <label class="form-label">Nombre del Cliente *</label>
+                <input class="form-input" id="manual-order-customer" type="text" placeholder="Ej: Comercial Andina SpA"
+                  [ngModel]="newOrderCustomerName()" (ngModelChange)="newOrderCustomerName.set($event)" />
+              </div>
+              <div class="form-field">
+                <label class="form-label">Email del Cliente (opcional)</label>
+                <input class="form-input" id="manual-order-email" type="email" placeholder="cliente@empresa.cl"
+                  [ngModel]="newOrderCustomerEmail()" (ngModelChange)="newOrderCustomerEmail.set($event)" />
+              </div>
+            </div>
+            <div class="form-field" style="position:relative; margin-top: 10px;">
+              <label class="form-label">Agregar productos por SKU o nombre *</label>
+              <input class="form-input" id="manual-order-sku-search" type="text" placeholder="Buscar producto..."
+                [ngModel]="newOrderSkuSearch()" (ngModelChange)="newOrderSkuSearch.set($event)" autocomplete="off" />
+              @if (newOrderSkuSearchResults().length > 0) {
+                <div class="sku-dropdown">
+                  @for (p of newOrderSkuSearchResults(); track p.sku) {
+                    <div class="sku-option" (click)="addManualOrderLine(p)">
+                      <div class="sku-opt-main">
+                        <code class="mono">{{ p.sku }}</code>
+                        <span class="sku-opt-name">{{ p.product_name }}</span>
+                      </div>
+                      <span class="sku-opt-stock">{{ p.available_qty }} disp. · {{ p.unit_price | currency:'USD' }}</span>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+            @if (newOrderItems().length > 0) {
+              <div class="order-lines" style="margin-top: 10px;">
+                <div class="order-lines-header">
+                  <span>SKU</span><span>Producto</span><span>Precio</span><span>Cantidad</span><span></span>
+                </div>
+                @for (item of newOrderItems(); track item.sku) {
+                  <div class="order-line-row">
+                    <code class="mono">{{ item.sku }}</code>
+                    <span class="line-name">{{ item.product_name }}</span>
+                    <span class="line-available">{{ item.unit_price | currency:'USD' }}</span>
+                    <input class="qty-input" type="number" min="1" [value]="item.quantity"
+                      (change)="updateManualOrderLineQty(item.sku, +$any($event.target).value)" />
+                    <button mat-icon-button color="warn" (click)="removeManualOrderLine(item.sku)">
+                      <mat-icon>close</mat-icon>
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+            <div class="form-actions">
+              <button mat-flat-button color="primary" id="submit-manual-order-btn"
+                [disabled]="creatingManualOrder() || !newOrderCustomerName().trim() || newOrderItems().length === 0"
+                (click)="submitManualOrder()">
+                <mat-icon>check_circle</mat-icon>
+                {{ creatingManualOrder() ? 'Creando...' : 'Crear Orden' }}
+              </button>
+              <button mat-stroked-button (click)="showCreateOrderForm.set(false)">Cancelar</button>
+            </div>
+          </div>
+        }
 
         @if (ordersError()) {
           <div class="error-banner"><mat-icon>error_outline</mat-icon> {{ ordersError() }}</div>
@@ -112,15 +182,16 @@
               <tr>
                 <th style="width: 40px;"></th>
                 <th>#</th>
-                <th>ID Externo</th>
+                <th>N° Orden</th>
                 <th>Cliente</th>
+                <th>Pedidos</th>
                 <th>Total</th>
                 <th>Estado</th>
                 <th>Recibida</th>
               </tr>
             </thead>
             <tbody>
-              @for (o of paidOrders(); track o.id) {
+              @for (o of filteredPaidOrders(); track o.id) {
                 <tr class="table-row clickable-row"
                     [class.expanded-parent]="expandedOrderId() === o.id"
                     (click)="toggleOrderExpand(o)"
@@ -133,6 +204,11 @@
                   <td>{{ o.id }}</td>
                   <td><code class="mono">{{ o.external_order_id }}</code></td>
                   <td>{{ o.customer_name }}</td>
+                  <td>
+                    <span class="linked-count-pill" [class.has-items]="(o.work_orders_count ?? 0) > 0">
+                      {{ o.work_orders_completed_count ?? 0 }} / {{ o.work_orders_count ?? 0 }}
+                    </span>
+                  </td>
                   <td class="amount">${{ o.total | number:'1.2-2' }}</td>
                   <td>
                     <div class="order-status-cell" (click)="$event.stopPropagation()">
@@ -142,10 +218,9 @@
                         [ngModel]="getDraftOrderStatus(o)"
                         (change)="onOrderStatusChange(o, $event)"
                         [id]="'order-status-select-' + o.id">
-                        <option value="received">Recibido</option>
-                        <option value="processing">En proceso</option>
-                        <option value="completed">Completado</option>
-                        <option value="rejected">Rechazado</option>
+                        @for (st of orderStatusOptions; track st.value) {
+                          <option [value]="st.value">{{ st.label }}</option>
+                        }
                       </select>
                       @if (hasPendingOrderStatus(o)) {
                         <button type="button" class="inline-confirm-btn"
@@ -169,20 +244,58 @@
                 </tr>
                 @if (expandedOrderId() === o.id) {
                   <tr class="expanded-detail-row">
-                    <td colspan="7" class="expanded-detail-cell">
+                    <td colspan="8" class="expanded-detail-cell">
                       <div class="order-detail-panel">
                         <div class="order-detail-header">
                           <div>
-                            <h3 class="order-detail-title">Orden #{{ o.id }} <code class="mono">({{ o.external_order_id }})</code></h3>
+                            <h3 class="order-detail-title">
+                              Orden #{{ o.id }}
+                              <button type="button"
+                                class="order-code-jump-btn"
+                                [id]="'order-code-link-' + o.id"
+                                (click)="navigateToCreateWorkOrderFromOrder(o, $event)"
+                                [matTooltip]="'Clic para ir a Pedidos con ' + o.external_order_id + ' precargado'"
+                                matTooltipPosition="above"
+                                matTooltipClass="wms-tooltip">
+                                <code class="mono">({{ o.external_order_id }})</code>
+                                <mat-icon>open_in_new</mat-icon>
+                              </button>
+                            </h3>
                             <p class="order-detail-customer">
                               Cliente: <strong>{{ o.customer_name }}</strong>
                               @if (o.customer_id) { <span class="text-muted"> · ID: {{ o.customer_id }}</span> }
+                              @if (o.completed_at) { <span class="text-muted"> · Finalizada: {{ o.completed_at | date:'dd/MM/yyyy HH:mm' }}</span> }
                             </p>
                           </div>
                           <div class="order-detail-badges">
                             <span class="status-chip" [ngClass]="getOrderStatusClass(o.status)">{{ getOrderStatusLabel(o.status) }}</span>
+                            @if (normalizeOrderStatusForSelect(o.status) !== 'cancelled' && normalizeOrderStatusForSelect(o.status) !== 'completed') {
+                              <button mat-flat-button color="primary" type="button"
+                                [id]="'btn-create-wo-from-order-' + o.id"
+                                (click)="navigateToCreateWorkOrderFromOrder(o, $event)">
+                                <mat-icon>assignment_add</mat-icon> Crear Pedido ({{ o.external_order_id }})
+                              </button>
+                            } @else {
+                              <button mat-stroked-button color="accent" type="button"
+                                [id]="'btn-reopen-order-' + o.id"
+                                (click)="openReopenOrderModal(o, $event)">
+                                <mat-icon>lock_open</mat-icon> Reabrir Orden
+                              </button>
+                            }
                           </div>
                         </div>
+
+                        @if (o.status_reason) {
+                          <div class="order-reason-banner">
+                            <mat-icon>info</mat-icon>
+                            <div>
+                              <strong>Motivo ({{ getOrderStatusLabel(o.status) }}):</strong> {{ o.status_reason }}
+                              @if (o.status_updated_by_name) {
+                                <span class="text-muted"> · Por {{ o.status_updated_by_name }} ({{ o.status_updated_at | date:'dd/MM HH:mm' }})</span>
+                              }
+                            </div>
+                          </div>
+                        }
 
                         @if (o.items && o.items.length > 0) {
                           <table class="order-items-subtable">
@@ -206,6 +319,55 @@
                         } @else {
                           <p class="empty-lines-hint">Esta orden no registra productos asociados.</p>
                         }
+
+                        <!-- Pedidos vinculados a esta orden -->
+                        <div class="order-linked-wos">
+                          <div class="order-subblock-title">
+                            <mat-icon>assignment</mat-icon>
+                            <span>Pedidos asociados ({{ o.work_orders?.length ?? 0 }})</span>
+                          </div>
+                          @if (o.work_orders && o.work_orders.length > 0) {
+                            <div class="linked-wo-chips">
+                              @for (wo of o.work_orders; track wo.id) {
+                                <button type="button" class="linked-wo-pill"
+                                  (click)="navigateToWorkOrderFromOrder(wo, $event)">
+                                  <code class="mono">{{ wo.order_number }}</code>
+                                  <span class="status-chip" [ngClass]="getWoStatusClass(wo.status)">{{ getWoStatusLabel(wo.status) }}</span>
+                                  <span class="text-muted">{{ wo.total_units }} uds</span>
+                                  @if (wo.assigned_operario_email) {
+                                    <span class="text-muted">· {{ wo.assigned_operario_email }}</span>
+                                  }
+                                </button>
+                              }
+                            </div>
+                          } @else {
+                            <p class="empty-lines-hint" style="margin: 4px 0 0;">
+                              Aún no tiene pedidos vinculados. Haz clic en <strong>{{ o.external_order_id }}</strong> arriba para generar uno.
+                            </p>
+                          }
+                        </div>
+
+                        <!-- Historial de estados de la orden -->
+                        @if (o.status_history && o.status_history.length > 0) {
+                          <div class="order-history-mini">
+                            <div class="order-subblock-title">
+                              <mat-icon>history</mat-icon>
+                              <span>Historial de estados de la orden</span>
+                            </div>
+                            <div class="order-history-list">
+                              @for (h of o.status_history.slice(0, 6); track h.id) {
+                                <div class="order-history-row">
+                                  <span>
+                                    <strong>{{ getOrderStatusLabel(h.to_status) }}</strong>
+                                    @if (h.from_status) { <span class="text-muted"> (desde {{ getOrderStatusLabel(h.from_status) }})</span> }
+                                    @if (h.reason) { · {{ h.reason }} }
+                                  </span>
+                                  <span class="text-muted">{{ h.changed_by_name || 'Sistema' }} · {{ h.created_at | date:'dd/MM HH:mm' }}</span>
+                                </div>
+                              }
+                            </div>
+                          </div>
+                        }
                       </div>
                     </td>
                   </tr>
@@ -213,7 +375,7 @@
               }
             </tbody>
           </table>
-          @if (!paidOrders().length && !ordersLoading()) {
+          @if (!filteredPaidOrders().length && !ordersLoading()) {
             <div class="empty-state"><mat-icon>receipt_long</mat-icon><p>No hay órdenes para mostrar</p></div>
           }
         </div>
@@ -255,7 +417,15 @@
             <div class="form-header-bar">
               <h2 class="form-title">
                 <mat-icon>edit_note</mat-icon>
-                <span>Editar Pedido: <code class="mono">{{ editWo.order_number }}</code></span>
+                <span>
+                  Editar Pedido: <code class="mono">{{ editWo.order_number }}</code>
+                  @if (editWo.source_order_code) {
+                    <button type="button" class="code-link-btn order-link" style="margin-left: 8px;"
+                      (click)="navigateToOrderFromWorkOrder(editWo, $event)">
+                      Orden {{ editWo.source_order_code }}
+                    </button>
+                  }
+                </span>
               </h2>
               <span class="status-chip" [ngClass]="getWoStatusClass(editSelectedStatus())">
                 {{ getWoStatusLabel(editSelectedStatus()) }}
@@ -392,12 +562,28 @@
           <div class="add-product-form" id="new-order-form">
             <h2 class="form-title"><mat-icon>assignment_add</mat-icon> Crear Nuevo Pedido</h2>
 
-            <!-- Cargar desde N° de Orden existente -->
+            <!-- Cargar desde N° de Orden existente (OBLIGATORIO) -->
             <div class="form-field order-lookup-box">
-              <label class="form-label">Cargar productos por número o ID de orden</label>
+              <label class="form-label">
+                Cargar productos por número o ID de orden *
+                <span class="mandatory-tag">Obligatorio</span>
+              </label>
+
+              @if (openOrdersForLinking().length > 0 && !selectedSourceOrder()) {
+                <select class="form-input" id="order-quick-select" style="margin-bottom: 8px;"
+                  [ngModel]="''" (ngModelChange)="onSelectOrderDropdown($event)">
+                  <option value="">Seleccionar rápidamente una orden abierta ({{ openOrdersForLinking().length }})...</option>
+                  @for (ord of openOrdersForLinking(); track ord.id) {
+                    <option [value]="ord.external_order_id">
+                      {{ ord.external_order_id }} — {{ ord.customer_name }} ({{ getOrderStatusLabel(ord.status) }})
+                    </option>
+                  }
+                </select>
+              }
+
               <div class="order-lookup-row">
                 <input class="form-input" id="order-lookup-input" type="text"
-                  placeholder="Ej: 1024 o ORD-20240917-001"
+                  placeholder="Ej: ORD-0001 o ID de orden"
                   [ngModel]="orderLookupRef()"
                   (ngModelChange)="orderLookupRef.set($event)"
                   (keydown.enter)="loadItemsFromOrder()"
@@ -405,11 +591,31 @@
                   autocomplete="off" />
                 <button mat-flat-button color="accent" id="btn-load-from-order"
                   (click)="loadItemsFromOrder()"
-                  [disabled]="loadingOrderLookup() || !orderLookupRef().trim()">
+                  [disabled]="loadingOrderLookup()">
                   <mat-icon>playlist_add</mat-icon>
-                  {{ loadingOrderLookup() ? 'Cargando...' : 'Cargar Orden' }}
+                  {{ loadingOrderLookup() ? 'Validando...' : 'Cargar Orden' }}
                 </button>
               </div>
+
+              @if (selectedSourceOrder(); as linked) {
+                <div class="linked-order-banner" id="linked-order-banner">
+                  <div class="linked-order-info">
+                    <mat-icon>verified</mat-icon>
+                    <span>
+                      Orden vinculada: <code class="mono">{{ linked.code }}</code> — <strong>{{ linked.customer_name }}</strong>
+                    </span>
+                  </div>
+                  <button mat-stroked-button type="button" (click)="clearSelectedSourceOrder()">
+                    Cambiar orden
+                  </button>
+                </div>
+              } @else {
+                <div class="order-required-hint" id="order-required-hint">
+                  <mat-icon>warning_amber</mat-icon>
+                  <span>Ningún pedido puede crearse sin una orden asociada. Selecciona o valida un código <code class="mono">ORD-XXXX</code> primero.</span>
+                </div>
+              }
+
               @if (orderLookupError()) {
                 <div class="error-banner order-stock-error" id="order-lookup-error">
                   <mat-icon>error_outline</mat-icon>
@@ -474,7 +680,7 @@
                 }
               </div>
             } @else {
-              <p class="empty-lines-hint">Busca productos arriba para agregarlos al pedido.</p>
+              <p class="empty-lines-hint">Selecciona una orden arriba y revisa o agrega productos mediante SKU o nombre.</p>
             }
 
             <!-- Selector de Operario -->
@@ -497,7 +703,7 @@
 
             <div class="form-actions">
               <button id="confirm-order-btn" mat-flat-button color="primary"
-                [disabled]="creatingOrder() || orderLines().length === 0"
+                [disabled]="creatingOrder()"
                 (click)="confirmNewOrder()">
                 <mat-icon>check_circle</mat-icon>
                 {{ creatingOrder() ? 'Creando...' : 'Confirmar Pedido' }}
@@ -540,7 +746,25 @@
             <ng-container matColumnDef="order_number">
               <th mat-header-cell *matHeaderCellDef>N° Pedido</th>
               <td mat-cell *matCellDef="let wo">
-                <code class="mono">{{ wo.order_number }}</code>
+                <button type="button" class="code-link-btn" (click)="openWorkOrderDetail(wo, $event)"
+                  matTooltip="Ver detalle del pedido" matTooltipClass="wms-tooltip">
+                  <code class="mono">{{ wo.order_number }}</code>
+                </button>
+              </td>
+            </ng-container>
+            <ng-container matColumnDef="source_order_code">
+              <th mat-header-cell *matHeaderCellDef>N° Orden</th>
+              <td mat-cell *matCellDef="let wo">
+                @if (wo.source_order_code) {
+                  <button type="button" class="code-link-btn order-link"
+                    (click)="navigateToOrderFromWorkOrder(wo, $event)"
+                    [matTooltip]="'Ir a orden ' + wo.source_order_code"
+                    matTooltipClass="wms-tooltip">
+                    <code class="mono">{{ wo.source_order_code }}</code>
+                  </button>
+                } @else {
+                  <span class="text-muted">Histórico</span>
+                }
               </td>
             </ng-container>
             <ng-container matColumnDef="status">
@@ -596,6 +820,11 @@
               <th mat-header-cell *matHeaderCellDef>Acciones</th>
               <td mat-cell *matCellDef="let wo">
                 <div class="actions-cell">
+                  <button mat-icon-button
+                    matTooltip="Ver detalle completo" matTooltipPosition="above" matTooltipClass="wms-tooltip"
+                    (click)="openWorkOrderDetail(wo, $event)" [id]="'detail-wo-' + wo.id">
+                    <mat-icon>visibility</mat-icon>
+                  </button>
                   <button mat-icon-button color="primary"
                     matTooltip="Editar pedido" matTooltipPosition="above" matTooltipClass="wms-tooltip"
                     (click)="openEditOrderForm(wo)" [id]="'edit-wo-' + wo.id">
@@ -1579,7 +1808,24 @@
                         </span>
                       </td>
                       <td class="audit-desc-cell">{{ log.description }}</td>
-                      <td><code class="mono" style="font-size: 11.5px;">{{ log.entity_name || '—' }}</code></td>
+                      <td>
+                        <div style="display:flex; flex-direction:column; gap:3px;">
+                          <code class="mono" style="font-size: 11.5px;">{{ log.entity_name || '—' }}</code>
+                          @if (log.order_code || log.work_order_number) {
+                            <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                              @if (log.order_code) {
+                                <button type="button" class="code-link-btn order-link" style="font-size:10.5px; padding:1px 6px;"
+                                  (click)="navigateToOrderByCode(log.order_id, log.order_code)">
+                                  {{ log.order_code }}
+                                </button>
+                              }
+                              @if (log.work_order_number) {
+                                <span class="client-pill" style="font-size:10.5px; padding:1px 6px;">{{ log.work_order_number }}</span>
+                              }
+                            </div>
+                          }
+                        </div>
+                      </td>
                       <td>
                         @if (log.quantity_delta !== null && log.quantity_delta !== undefined) {
                           <strong [class.critical-text]="log.quantity_delta < 0" [class.healthy-text]="log.quantity_delta > 0">
@@ -2539,6 +2785,156 @@
             }
           </div>
         }
+      </div>
+    </div>
+  }
+
+  <!-- Modal Alerta: Orden Obligatoria para Pedidos (Sección 3.3) -->
+  @if (orderRequiredAlert()) {
+    <div class="wms-modal-backdrop" id="order-required-alert-backdrop" (click)="dismissOrderRequiredAlert()">
+      <div class="wms-modal-card" id="order-required-alert-modal" (click)="$event.stopPropagation()">
+        <div class="wms-modal-header">
+          <h2><mat-icon>warning_amber</mat-icon> Número de orden obligatorio</h2>
+          <button mat-icon-button type="button" (click)="dismissOrderRequiredAlert()">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+        <p style="font-size: 14px; line-height: 1.55; color: #f8fafc; margin: 0 0 18px;">
+          {{ orderRequiredAlert() }}
+        </p>
+        <div class="form-actions" style="justify-content: flex-end;">
+          <button mat-flat-button color="primary" type="button" id="btn-dismiss-order-required"
+            (click)="dismissOrderRequiredAlert()">
+            <mat-icon>check</mat-icon> Entendido
+          </button>
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- Modal Unificado de Motivo (Estado Orden / Reabrir Orden / Cancelar Pedido) -->
+  @if (reasonModal(); as rm) {
+    <div class="wms-modal-backdrop" id="reason-modal-backdrop" (click)="closeReasonModal()">
+      <div class="wms-modal-card" id="reason-modal" (click)="$event.stopPropagation()">
+        <div class="wms-modal-header">
+          <h2><mat-icon>edit_note</mat-icon> {{ rm.title }}</h2>
+          <button mat-icon-button type="button" (click)="closeReasonModal()" [disabled]="reasonModalSubmitting()">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+        <p style="font-size: 13px; color: #cbd5e1; margin: 0 0 12px;">{{ rm.subtitle }}</p>
+        @if (reasonModalError()) {
+          <div class="error-banner"><mat-icon>error_outline</mat-icon> {{ reasonModalError() }}</div>
+        }
+        <div class="form-field" style="margin-bottom: 14px;">
+          <label class="form-label">
+            {{ rm.required ? 'Motivo obligatorio *' : 'Motivo (recomendado para auditoría)' }}
+          </label>
+          <textarea id="reason-modal-textarea" class="form-input" rows="3"
+            placeholder="Describe el motivo de esta operación..."
+            [ngModel]="reasonModalText()" (ngModelChange)="reasonModalText.set($event)"
+            [disabled]="reasonModalSubmitting()"></textarea>
+        </div>
+        <div class="form-actions" style="justify-content: flex-end;">
+          <button mat-stroked-button type="button" (click)="closeReasonModal()" [disabled]="reasonModalSubmitting()">Cancelar</button>
+          <button mat-flat-button color="warn" type="button" id="btn-submit-reason-modal"
+            (click)="submitReasonModal()" [disabled]="reasonModalSubmitting()">
+            <mat-icon>check_circle</mat-icon>
+            {{ reasonModalSubmitting() ? 'Guardando...' : 'Confirmar' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- Modal Detalle Completo de Pedido (Sección 4) -->
+  @if (selectedWorkOrderDetail(); as detailWo) {
+    <div class="wms-modal-backdrop" id="wo-detail-modal-backdrop" (click)="closeWorkOrderDetail()">
+      <div class="wms-modal-card wo-detail-modal" id="wo-detail-modal" (click)="$event.stopPropagation()">
+        <div class="wms-modal-header">
+          <h2 style="color: #e0e7ff;">
+            <mat-icon>assignment</mat-icon>
+            Detalle de Pedido
+          </h2>
+          <button mat-icon-button type="button" (click)="closeWorkOrderDetail()">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+
+        <div class="wo-identifiers-grid">
+          <div class="wo-id-box">
+            <span>Número de pedido</span>
+            <strong class="mono">{{ detailWo.order_number }}</strong>
+          </div>
+          <div class="wo-id-box">
+            <span>Número de orden</span>
+            @if (detailWo.source_order_code) {
+              <button type="button" class="order-code-jump-btn" id="detail-jump-order-btn"
+                (click)="navigateToOrderFromWorkOrder(detailWo, $event)">
+                <code class="mono">{{ detailWo.source_order_code }}</code>
+                <mat-icon>open_in_new</mat-icon>
+              </button>
+            } @else {
+              <strong class="text-muted">Sin orden (histórico)</strong>
+            }
+          </div>
+          <div class="wo-id-box">
+            <span>Estado pedido</span>
+            <span class="status-chip" [ngClass]="getWoStatusClass(detailWo.status)">
+              {{ getWoStatusLabel(detailWo.status) }}
+            </span>
+          </div>
+          @if (detailWo.source_order_status) {
+            <div class="wo-id-box">
+              <span>Estado orden</span>
+              <span class="status-chip" [ngClass]="getOrderStatusClass(detailWo.source_order_status)">
+                {{ getOrderStatusLabel(detailWo.source_order_status) }}
+              </span>
+            </div>
+          }
+        </div>
+
+        <div class="wo-meta-list">
+          <div><span>Responsable / Operario:</span><strong>{{ detailWo.assigned_operario_email || 'Sin asignar' }}</strong></div>
+          <div><span>Creado por:</span><strong>{{ detailWo.created_by_email || '—' }} · {{ detailWo.created_at | date:'dd/MM/yyyy HH:mm' }}</strong></div>
+          @if (detailWo.dispatched_at) {
+            <div><span>Finalizado / Despachado:</span><strong>{{ detailWo.dispatched_by_email || '—' }} · {{ detailWo.dispatched_at | date:'dd/MM/yyyy HH:mm' }}</strong></div>
+          }
+          @if (detailWo.cancelled_at) {
+            <div><span>Cancelado:</span><strong>{{ detailWo.cancelled_by_email || '—' }} · {{ detailWo.cancelled_at | date:'dd/MM/yyyy HH:mm' }}</strong></div>
+          }
+          @if (detailWo.cancellation_reason) {
+            <div><span>Motivo cancelación:</span><strong style="color:#fca5a5;">{{ detailWo.cancellation_reason }}</strong></div>
+          }
+        </div>
+
+        <table class="order-items-subtable" style="margin-top: 12px;">
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th>Producto</th>
+              <th style="text-align: right;">Cantidad</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (it of detailWo.items; track it.id) {
+              <tr>
+                <td><code class="mono">{{ it.sku }}</code></td>
+                <td>{{ it.product_name }}</td>
+                <td style="text-align: right;"><strong>{{ it.quantity }}</strong></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+
+        <div class="form-actions" style="justify-content: flex-end; margin-top: 16px;">
+          @if (detailWo.source_order_code) {
+            <button mat-stroked-button color="accent" type="button" (click)="navigateToOrderFromWorkOrder(detailWo, $event)">
+              <mat-icon>open_in_new</mat-icon> Ver Orden {{ detailWo.source_order_code }}
+            </button>
+          }
+          <button mat-flat-button color="primary" type="button" (click)="closeWorkOrderDetail()">Cerrar</button>
+        </div>
       </div>
     </div>
   }

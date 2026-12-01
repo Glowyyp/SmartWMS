@@ -130,7 +130,7 @@ data class WorkOrderItem(
 data class WorkOrder(
     val id: Int,
     @SerializedName("order_number")            val orderNumber: String,
-    val status: String,                         // "pending" | "dispatched" | "cancelled"
+    val status: String,                         // "pending" | "in_preparation" | "dispatched" | "cancelled"
     @SerializedName("created_by_email")         val createdByEmail: String?,
     @SerializedName("assigned_operario_email")  val assignedOperarioEmail: String?,
     @SerializedName("dispatched_by_email")      val dispatchedByEmail: String?,
@@ -140,8 +140,188 @@ data class WorkOrder(
     @SerializedName("total_weight")             val totalWeight: Double?,
     @SerializedName("total_volume")             val totalVolume: Double?,
     @SerializedName("packages_count")           val packagesCount: Int?,
-    val items: List<WorkOrderItem>
+    val items: List<WorkOrderItem>,
+    @SerializedName("source_order_id")          val sourceOrderId: Int? = null,
+    @SerializedName("source_order_code")        val sourceOrderCode: String? = null,
+    @SerializedName("source_order_status")      val sourceOrderStatus: String? = null,
+    @SerializedName("source_order_customer")    val sourceOrderCustomer: String? = null,
+    @SerializedName("cancellation_reason")      val cancellationReason: String? = null
+) {
+    fun isActiveForPicking(): Boolean =
+        status.lowercase() in setOf("pending", "assigned", "in_preparation", "in_progress")
+}
+
+// ─── Órdenes (ORD-XXXX) y Vinculación Obligatoria ─────────────────────────────
+
+data class OrderItemDto(
+    val id: Int = 0,
+    val sku: String,
+    @SerializedName("product_name") val productName: String? = null,
+    val quantity: Int,
+    @SerializedName("unit_price")   val unitPrice: Double = 0.0,
+    val subtotal: Double = 0.0
 )
+
+data class OrderWorkOrderBriefDto(
+    val id: Int,
+    @SerializedName("order_number")            val orderNumber: String,
+    val status: String,
+    @SerializedName("assigned_operario_email") val assignedOperarioEmail: String? = null,
+    @SerializedName("dispatched_by_email")     val dispatchedByEmail: String? = null,
+    @SerializedName("created_at")              val createdAt: String? = null,
+    @SerializedName("dispatched_at")           val dispatchedAt: String? = null,
+    @SerializedName("cancelled_at")            val cancelledAt: String? = null,
+    @SerializedName("cancellation_reason")     val cancellationReason: String? = null,
+    @SerializedName("items_count")             val itemsCount: Int = 0,
+    @SerializedName("total_units")             val totalUnits: Int = 0
+)
+
+data class OrderStatusHistoryDto(
+    val id: Int,
+    @SerializedName("order_id")        val orderId: Int,
+    @SerializedName("from_status")     val fromStatus: String? = null,
+    @SerializedName("to_status")       val toStatus: String,
+    val reason: String? = null,
+    @SerializedName("changed_by_name") val changedByName: String? = null,
+    @SerializedName("changed_by_role") val changedByRole: String? = null,
+    @SerializedName("created_at")      val createdAt: String
+)
+
+data class OrderDto(
+    val id: Int,
+    @SerializedName("external_order_id")           val externalOrderId: String,
+    @SerializedName("source_external_id")          val sourceExternalId: String? = null,
+    @SerializedName("customer_id")                 val customerId: String = "",
+    @SerializedName("customer_name")               val customerName: String = "",
+    @SerializedName("customer_email")              val customerEmail: String = "",
+    val total: Double = 0.0,
+    val status: String = "pending",
+    @SerializedName("status_label")                val statusLabel: String? = null,
+    @SerializedName("status_reason")               val statusReason: String? = null,
+    @SerializedName("status_updated_by_name")      val statusUpdatedByName: String? = null,
+    @SerializedName("status_updated_at")           val statusUpdatedAt: String? = null,
+    @SerializedName("payment_status")              val paymentStatus: String? = "paid",
+    @SerializedName("received_at")                 val receivedAt: String = "",
+    @SerializedName("completed_at")                val completedAt: String? = null,
+    @SerializedName("cancelled_at")                val cancelledAt: String? = null,
+    @SerializedName("work_orders_count")           val workOrdersCount: Int = 0,
+    @SerializedName("work_orders_completed_count") val workOrdersCompletedCount: Int = 0,
+    val items: List<OrderItemDto> = emptyList(),
+    @SerializedName("work_orders")                 val workOrders: List<OrderWorkOrderBriefDto> = emptyList(),
+    @SerializedName("status_history")              val statusHistory: List<OrderStatusHistoryDto> = emptyList()
+)
+
+data class OrderStatusUpdateRequest(
+    val status: String,
+    val reason: String? = null
+)
+
+data class OrderReopenRequest(
+    val reason: String
+)
+
+data class PrepareWorkOrderRequest(
+    @SerializedName("order_ref")           val orderRef: String,
+    @SerializedName("existing_quantities") val existingQuantities: Map<String, Int> = emptyMap()
+)
+
+data class PreparedOrderItemDto(
+    val sku: String,
+    @SerializedName("product_name")  val productName: String,
+    val quantity: Int,
+    @SerializedName("available_qty") val availableQty: Int
+)
+
+data class InsufficientStockItemDto(
+    val sku: String,
+    @SerializedName("product_name") val productName: String,
+    val requested: Int,
+    val available: Int
+)
+
+data class PrepareWorkOrderResponse(
+    val ok: Boolean,
+    @SerializedName("order_id")           val orderId: Int,
+    @SerializedName("external_order_id")  val externalOrderId: String,
+    @SerializedName("customer_name")      val customerName: String,
+    @SerializedName("order_status")       val orderStatus: String? = null,
+    val items: List<PreparedOrderItemDto> = emptyList(),
+    @SerializedName("insufficient_items") val insufficientItems: List<InsufficientStockItemDto> = emptyList(),
+    @SerializedName("error_message")      val errorMessage: String? = null
+)
+
+data class WorkOrderItemInDto(
+    val sku: String,
+    val quantity: Int
+)
+
+data class WorkOrderCreateRequest(
+    @SerializedName("source_order_id")         val sourceOrderId: Int,
+    @SerializedName("source_order_code")       val sourceOrderCode: String? = null,
+    val items: List<WorkOrderItemInDto>,
+    @SerializedName("assigned_operario_id")    val assignedOperarioId: Int? = null,
+    @SerializedName("assigned_operario_email") val assignedOperarioEmail: String? = null
+)
+
+data class OperarioDto(
+    val id: Int,
+    val email: String,
+    @SerializedName("full_name") val fullName: String? = null
+)
+
+data class CancelWorkOrderRequest(
+    val reason: String? = null
+)
+
+object OrderStatusUiHelper {
+    const val MANDATORY_ORDER_LINK_MESSAGE =
+        "Es obligatorio seleccionar un número de orden antes de continuar. Todos los pedidos deben estar asociados a una orden."
+
+    fun normalizeOrderStatus(status: String?): String = when (status?.trim()?.lowercase()) {
+        "processing", "en_proceso", "in_progress" -> "processing"
+        "completed", "finalizada", "dispatched"   -> "completed"
+        "with_issues", "con_inconvenientes", "rejected", "failed" -> "with_issues"
+        "delayed", "demorada"                     -> "delayed"
+        "cancelled", "canceled", "cancelada"      -> "cancelled"
+        else                                      -> "pending"
+    }
+
+    fun orderStatusLabel(status: String?): String = when (normalizeOrderStatus(status)) {
+        "pending"     -> "Pendiente"
+        "processing"  -> "En proceso"
+        "completed"   -> "Finalizada"
+        "with_issues" -> "Con inconvenientes"
+        "delayed"     -> "Demorada"
+        "cancelled"   -> "Cancelada"
+        else          -> status ?: "Pendiente"
+    }
+
+    fun orderStatusColor(status: String?): Int = when (normalizeOrderStatus(status)) {
+        "pending"     -> 0xFF38BDF8.toInt() // celeste
+        "processing"  -> 0xFFFBBF24.toInt() // amarillo
+        "completed"   -> 0xFF4ADE80.toInt() // verde
+        "with_issues" -> 0xFFF87171.toInt() // rojo
+        "delayed"     -> 0xFFFB923C.toInt() // naranjo
+        "cancelled"   -> 0xFF94A3B8.toInt() // gris
+        else          -> 0xFF94A3B8.toInt()
+    }
+
+    fun workOrderStatusLabel(status: String?): String = when (status?.trim()?.lowercase()) {
+        "por_asignar"    -> "Por asignar"
+        "pending"        -> "Pendiente"
+        "assigned"       -> "Asignado"
+        "in_preparation" -> "En preparación"
+        "in_progress"    -> "En proceso"
+        "waiting_stock"  -> "Esperando stock"
+        "dispatched"     -> "Despachado"
+        "completed"      -> "Finalizado"
+        "cancelled"      -> "Cancelado"
+        else             -> status ?: "Pendiente"
+    }
+
+    fun requiresReasonForOrderStatus(status: String): Boolean =
+        normalizeOrderStatus(status) in setOf("with_issues", "delayed", "cancelled")
+}
 
 data class DispatchPackageIn(
     val length: Double? = null,

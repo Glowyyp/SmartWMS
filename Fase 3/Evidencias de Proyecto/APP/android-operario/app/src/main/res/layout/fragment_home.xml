@@ -287,7 +287,7 @@
             android:columnCount="2"
             android:rowCount="2"
             android:useDefaultMargins="true"
-            android:layout_marginBottom="24dp">
+            android:layout_marginBottom="12dp">
 
             <!-- Picking guiado -->
             <LinearLayout
@@ -404,6 +404,55 @@
             </LinearLayout>
 
         </GridLayout>
+
+        <!-- Acceso rápido a Órdenes (ORD-XXXX) -->
+        <LinearLayout
+            android:id="@+id/btn_quick_orders"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:padding="14dp"
+            android:background="@drawable/bg_quick_action"
+            android:layout_marginBottom="24dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="📋"
+                android:textSize="22sp"
+                android:layout_marginEnd="12dp"/>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Órdenes (ORD-XXXX)"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/text_primary"/>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Consultar órdenes, estados sincronizados y pedidos vinculados"
+                    android:textSize="11.5sp"
+                    android:textColor="@color/text_muted"/>
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="→"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:textColor="@color/purple_light"/>
+        </LinearLayout>
 
         <!-- ══ HISTORIAL DE HOY ══ -->
         <LinearLayout
