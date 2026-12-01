@@ -1264,10 +1264,18 @@
                 </select>
                 <input id="activity-user-search" class="search-input" type="text" placeholder="Buscar usuario o rol..."
                   [ngModel]="activitySearch()" (ngModelChange)="activitySearch.set($event)" />
+                <div class="table-slide-controls" title="Deslizar tabla horizontalmente">
+                  <button type="button" class="table-slide-btn" (click)="scrollTableHorizontal(usersMetricsTableWrap, -260)" aria-label="Deslizar tabla a la izquierda">
+                    <mat-icon>chevron_left</mat-icon>
+                  </button>
+                  <button type="button" class="table-slide-btn" (click)="scrollTableHorizontal(usersMetricsTableWrap, 260)" aria-label="Deslizar tabla a la derecha">
+                    <mat-icon>chevron_right</mat-icon>
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div class="table-card">
+            <div class="table-card" #usersMetricsTableWrap>
               <table class="wms-table native-table">
                 <thead>
                   <tr>
@@ -1482,6 +1490,14 @@
                 <button mat-stroked-button type="button" (click)="loadAuditLogs()">
                   <mat-icon>search</mat-icon> Filtrar
                 </button>
+                <div class="table-slide-controls" title="Deslizar tabla horizontalmente">
+                  <button type="button" class="table-slide-btn" (click)="scrollTableHorizontal(auditLogTableWrap, -260)" aria-label="Deslizar auditoría a la izquierda">
+                    <mat-icon>chevron_left</mat-icon>
+                  </button>
+                  <button type="button" class="table-slide-btn" (click)="scrollTableHorizontal(auditLogTableWrap, 260)" aria-label="Deslizar auditoría a la derecha">
+                    <mat-icon>chevron_right</mat-icon>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1489,7 +1505,7 @@
               <mat-progress-bar mode="indeterminate"></mat-progress-bar>
             }
 
-            <div class="table-card">
+            <div class="table-card" #auditLogTableWrap>
               <table class="wms-table native-table compact-table">
                 <thead>
                   <tr>

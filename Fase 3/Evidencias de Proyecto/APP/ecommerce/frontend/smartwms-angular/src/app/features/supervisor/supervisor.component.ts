@@ -1084,6 +1084,11 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     this.selectedUserDetail.set(null);
   }
 
+  scrollTableHorizontal(container: HTMLElement | null, delta: number): void {
+    if (!container) return;
+    container.scrollBy({ left: delta, behavior: 'smooth' });
+  }
+
   formatDuration(seconds: number | null | undefined): string {
     return formatDuration(seconds);
   }

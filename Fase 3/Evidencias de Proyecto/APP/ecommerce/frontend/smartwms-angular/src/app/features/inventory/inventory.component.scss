@@ -98,7 +98,19 @@
   border-radius: 16px !important;
   background: #1a1a2e !important;
   border: 1px solid rgba(255, 255, 255, 0.05);
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: #6c63ff rgba(255, 255, 255, 0.08);
+
+  &::-webkit-scrollbar { height: 10px; }
+  &::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.06); }
+  &::-webkit-scrollbar-thumb {
+    background: rgba(108, 99, 255, 0.7);
+    border-radius: 999px;
+    &:hover { background: #8c85ff; }
+  }
 }
 
 .inventory-table {
