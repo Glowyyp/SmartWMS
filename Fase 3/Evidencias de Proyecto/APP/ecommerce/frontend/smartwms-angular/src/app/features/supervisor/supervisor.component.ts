@@ -236,6 +236,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   // Exportación BI (exclusiva Supervisor)
   showExportMenu = signal(false);
+  showInventoryExportMenu = signal(false);
   exportingBi = signal(false);
 
   selectedActivityUserId = signal<number | null>(null);
@@ -1001,6 +1002,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     if (this.exportingBi()) return;
     this.exportingBi.set(true);
     this.showExportMenu.set(false);
+    this.showInventoryExportMenu.set(false);
 
     this.activityService.exportReport(format, this.activityPeriod(), dataset).subscribe({
       next: resp => {

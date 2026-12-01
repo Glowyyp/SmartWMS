@@ -404,6 +404,7 @@ def run_tests():
                 "Usuarios",
                 "Pedidos",
                 "Métricas de rendimiento",
+                "Métricas de productos",
                 "Actividad (LOG)",
                 "Movimientos de inventario",
                 "Demanda de productos",
@@ -411,6 +412,35 @@ def run_tests():
                 "Sesiones históricas",
             }
             assert expected_sheets.issubset(set(wb.sheetnames)), f"Faltan hojas en Excel: {wb.sheetnames}"
+
+            # Verificar contenido de la hoja Métricas de productos
+            ws_prod = wb["Métricas de productos"]
+            prod_headers = [cell.value for cell in ws_prod[1]]
+            for col in ("SKU", "Stock Físico", "Stock Disponible", "Estado Stock", "Valorización Stock Físico", "Unidades Solicitadas (Período)", "Bajas de Stock (Período)", "Rotación Estimada (%)"):
+                assert col in prod_headers, f"Falta columna '{col}' en Métricas de productos"
+            prod_rows = [[c.value for c in row] for row in ws_prod.iter_rows(min_row=2)]
+            arroz_metric_row = next((r for r in prod_rows if r[1] == "SKU-V2-ARROZ"), None)
+            assert arroz_metric_row is not None, "SKU-V2-ARROZ debe aparecer en Métricas de productos"
+            assert arroz_metric_row[4] == 30, f"Stock físico esperado 30 (50 - 5 baja - 15 pedidos), obtuvo {arroz_metric_row[4]}"
+            assert arroz_metric_row[14] == 15, f"Unidades período esperadas 15, obtuvo {arroz_metric_row[14]}"
+            assert arroz_metric_row[21] == 5, f"Bajas de stock período esperadas 5, obtuvo {arroz_metric_row[21]}"
+
+            # Verificar Excel enfocado de productos (format=xlsx&dataset=productos) y CSV individual de productos
+            r_prod_xlsx = client.get("/api/v1/activity/export?format=xlsx&period=monthly&dataset=productos", headers=sup_h)
+            assert r_prod_xlsx.status_code == 200
+            wb_prod = openpyxl.load_workbook(io.BytesIO(r_prod_xlsx.content))
+            assert set(wb_prod.sheetnames) == {
+                "Métricas de productos",
+                "Demanda de productos",
+                "Detalle demanda por pedido",
+                "Movimientos de inventario",
+            }, f"Hojas inesperadas en Excel de productos: {wb_prod.sheetnames}"
+
+            r_prod_csv = client.get("/api/v1/activity/export?format=csv&period=monthly&dataset=productos", headers=sup_h)
+            assert r_prod_csv.status_code == 200
+            assert r_prod_csv.content.startswith(b"\xef\xbb\xbf")
+            assert "SKU-V2-ARROZ" in r_prod_csv.content.decode("utf-8-sig")
+            assert client.get("/api/v1/activity/export?format=csv&period=monthly&dataset=productos", headers=op1_h).status_code == 403
 
             # Verificar contenido de la hoja Demanda de productos
             ws_dem = wb["Demanda de productos"]

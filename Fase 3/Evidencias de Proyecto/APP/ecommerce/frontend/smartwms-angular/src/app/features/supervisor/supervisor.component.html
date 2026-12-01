@@ -650,6 +650,52 @@
             <button mat-stroked-button (click)="loadInventory()">
               <mat-icon>refresh</mat-icon> Actualizar
             </button>
+            @if (isSupervisorRole()) {
+              <div class="export-dropdown-wrap">
+                <button mat-stroked-button color="primary" type="button" id="btn-export-products"
+                  [disabled]="exportingBi()"
+                  (click)="showInventoryExportMenu.set(!showInventoryExportMenu())">
+                  <mat-icon>download</mat-icon>
+                  {{ exportingBi() ? 'Exportando...' : 'Exportar métricas' }}
+                </button>
+                @if (showInventoryExportMenu()) {
+                  <div class="export-menu" id="export-products-menu">
+                    <div class="export-menu-header">
+                      <span>Informe de Productos · {{ getActivityPeriodLabel(activityPeriod()) }}</span>
+                      <button mat-icon-button type="button" (click)="showInventoryExportMenu.set(false)"><mat-icon>close</mat-icon></button>
+                    </div>
+                    <div class="period-segmented" style="width: 100%; justify-content: space-between; margin-bottom: 10px;">
+                      @for (opt of activityPeriodOptions; track opt.value) {
+                        <button type="button" class="period-btn" style="flex: 1; padding: 5px 6px;"
+                          [class.active]="activityPeriod() === opt.value"
+                          (click)="activityPeriod.set(opt.value)">
+                          {{ opt.label }}
+                        </button>
+                      }
+                    </div>
+                    <button type="button" class="export-option primary" id="export-products-xlsx" (click)="exportBiReport('xlsx', 'productos')">
+                      <mat-icon>table_view</mat-icon>
+                      <div>
+                        <strong>Informe de Productos (.xlsx)</strong>
+                        <small>Métricas de stock/valorización, Demanda, Detalle por pedido y Movimientos</small>
+                      </div>
+                    </button>
+                    <button type="button" class="export-option" id="export-products-csv" (click)="exportBiReport('csv', 'productos')">
+                      <mat-icon>description</mat-icon>
+                      <div>
+                        <strong>Métricas de productos (.csv)</strong>
+                        <small>Stock físico, disponible, valorización, demanda, bajas y rotación (Power BI)</small>
+                      </div>
+                    </button>
+                    <div class="export-divider">Otros reportes CSV</div>
+                    <div class="export-csv-grid">
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'demanda')">Demanda productos</button>
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'inventario')">Mov. inventario</button>
+                    </div>
+                  </div>
+                }
+              </div>
+            }
             <button mat-stroked-button color="warn" id="btn-open-deduct-stock" (click)="openDeductStockModal()">
               <mat-icon>remove_circle_outline</mat-icon> Restar stock
             </button>
@@ -930,7 +976,7 @@
                       <mat-icon>table_view</mat-icon>
                       <div>
                         <strong>Excel completo (.xlsx)</strong>
-                        <small>Hojas: Usuarios, Pedidos, Métricas, LOG, Inventario, Demanda y Sesiones</small>
+                        <small>Hojas: Usuarios, Pedidos, Rendimiento, Métricas productos, LOG, Inventario, Demanda y Sesiones</small>
                       </div>
                     </button>
                     <button type="button" class="export-option" id="export-csv-zip" (click)="exportBiReport('csv', 'all')">
@@ -942,12 +988,14 @@
                     </button>
                     <div class="export-divider">Datasets CSV individuales</div>
                     <div class="export-csv-grid">
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'productos')">Métricas productos</button>
                       <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'demanda')">Demanda productos</button>
                       <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'metricas')">Rendimiento</button>
                       <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'actividad')">Auditoría LOG</button>
                       <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'inventario')">Mov. inventario</button>
                       <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'pedidos')">Pedidos</button>
                       <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'usuarios')">Usuarios</button>
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('xlsx', 'productos')">Excel productos</button>
                     </div>
                   </div>
                 }

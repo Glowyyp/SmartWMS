@@ -26,7 +26,7 @@ from typing import Any, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import or_
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.audit import (
@@ -35,6 +35,7 @@ from app.core.audit import (
     format_user_display_name,
     record_audit_log,
 )
+from app.core.stock_status import compute_stock_status, get_warning_threshold
 from app.core.presence import (
     SESSION_TIMEOUT_SECONDS,
     _as_utc,
@@ -1204,7 +1205,7 @@ def get_product_demand(
 
 @router.get(
     "/export",
-    summary="Exportar métricas, actividad, inventario y demanda en Excel o CSV para Power BI (EXCLUSIVO Supervisor)",
+    summary="Exportar métricas de usuarios, productos, inventario y demanda en Excel o CSV para Power BI (EXCLUSIVO Supervisor)",
 )
 def export_activity_report(
     export_format: Literal["xlsx", "csv"] = Query(default="xlsx", alias="format"),
@@ -1214,6 +1215,7 @@ def export_activity_report(
         "usuarios",
         "pedidos",
         "metricas",
+        "productos",
         "actividad",
         "inventario",
         "demanda",
@@ -1671,10 +1673,133 @@ def export_activity_report(
             period_label,
         ])
 
+    # 8. Dataset: Métricas completas de productos (catálogo + stock + valorización + demanda + rotación)
+    ACTIVE_RESERVED_STATUSES = [
+        "pending",
+        "waiting_stock",
+        "por_asignar",
+        "assigned",
+        "in_preparation",
+        "in_progress",
+    ]
+    reserved_rows = db.execute(
+        select(WorkOrderItem.sku, func.coalesce(func.sum(WorkOrderItem.quantity), 0).label("reserved"))
+        .join(WorkOrder, WorkOrder.id == WorkOrderItem.work_order_id)
+        .where(WorkOrder.status.in_(ACTIVE_RESERVED_STATUSES))
+        .group_by(WorkOrderItem.sku)
+    ).all()
+    reserved_by_sku = {r.sku: int(r.reserved or 0) for r in reserved_rows}
+
+    all_time_units_by_sku: dict[str, int] = defaultdict(int)
+    all_time_orders_by_sku: dict[str, set[int]] = defaultdict(set)
+    for wo in all_completed_orders:
+        for item in (wo.items or []):
+            all_time_units_by_sku[item.sku] += int(item.quantity or 0)
+            all_time_orders_by_sku[item.sku].add(wo.id)
+
+    demand_by_sku = {d.sku: d for d in demand_out.most_requested}
+    deducted_period_by_sku: dict[str, int] = defaultdict(int)
+    for adj in adjustments_db:
+        deducted_period_by_sku[adj.sku] += int(adj.quantity_removed or 0)
+    received_period_by_sku: dict[str, int] = defaultdict(int)
+    for rec in receptions_db:
+        received_period_by_sku[rec.sku] += int(rec.received_quantity or 0)
+
+    stock_status_labels_es = {
+        "healthy": "Saludable",
+        "warning": "Advertencia",
+        "critical": "Crítico",
+    }
+
+    productos_headers = [
+        "ID Producto",
+        "SKU",
+        "Nombre Producto",
+        "Ubicación Bodega",
+        "Stock Físico",
+        "Stock Reservado",
+        "Stock Disponible",
+        "Por Llegar",
+        "Punto de Reorden",
+        "Umbral Advertencia",
+        "Estado Stock",
+        "Precio Unitario",
+        "Valorización Stock Físico",
+        "Valorización Disponible",
+        "Unidades Solicitadas (Período)",
+        "Pedidos Completados (Período)",
+        "Ingresos Estimados (Período)",
+        "% Participación Demanda",
+        "Evolución Demanda (%)",
+        "Unidades Solicitadas (Histórico)",
+        "Pedidos Completados (Histórico)",
+        "Bajas de Stock (Período)",
+        "Recepciones Confirmadas (Período)",
+        "Rotación Estimada (%)",
+        "Peso Unitario (kg)",
+        "Volumen Estimado",
+        "Última Actualización",
+        "Período de Análisis",
+    ]
+    all_products_db = db.query(ProductInventory).order_by(ProductInventory.sku.asc()).all()
+    productos_rows = []
+    for p in all_products_db:
+        res_qty = reserved_by_sku.get(p.sku, 0)
+        avail_qty = max(0, int(p.stock_quantity or 0) - res_qty)
+        st_code = compute_stock_status(avail_qty, p.reorder_point)
+        warn_th = get_warning_threshold(p.reorder_point)
+        u_price = float(p.unit_price or 0)
+        dem = demand_by_sku.get(p.sku)
+        period_u = dem.total_units if dem else 0
+        period_ord = dem.orders_count if dem else 0
+        share_pct = dem.share_percent if dem else 0.0
+        evol_pct = dem.evolution_percent if dem else 0.0
+        hist_u = all_time_units_by_sku.get(p.sku, 0)
+        hist_ord = len(all_time_orders_by_sku.get(p.sku, set()))
+        ded_u = deducted_period_by_sku.get(p.sku, 0)
+        rec_u = received_period_by_sku.get(p.sku, 0)
+        denom = max(1, int(p.stock_quantity or 0) + period_u)
+        rotation_pct = round((period_u / denom) * 100.0, 2) if period_u > 0 else 0.0
+        est_vol = float(p.estimated_volume) if p.estimated_volume is not None else (
+            round(float(p.length) * float(p.width) * float(p.height), 2)
+            if p.length and p.width and p.height else ""
+        )
+        productos_rows.append([
+            p.id,
+            p.sku,
+            p.product_name,
+            p.warehouse_location or "Sin ubicación",
+            int(p.stock_quantity or 0),
+            res_qty,
+            avail_qty,
+            int(p.pending_quantity or 0),
+            int(p.reorder_point or 0),
+            warn_th,
+            stock_status_labels_es.get(st_code, st_code),
+            round(u_price, 2),
+            round(int(p.stock_quantity or 0) * u_price, 2),
+            round(avail_qty * u_price, 2),
+            period_u,
+            period_ord,
+            round(period_u * u_price, 2),
+            share_pct,
+            evol_pct,
+            hist_u,
+            hist_ord,
+            ded_u,
+            rec_u,
+            rotation_pct,
+            float(p.weight) if p.weight is not None else "",
+            est_vol,
+            format_iso_dt(_as_utc(p.updated_at)),
+            period_label,
+        ])
+
     all_datasets = {
         "usuarios": (usuarios_headers, usuarios_rows),
         "pedidos": (pedidos_headers, pedidos_rows),
         "metricas": (metricas_headers, metricas_rows),
+        "productos": (productos_headers, productos_rows),
         "actividad": (actividad_headers, actividad_rows),
         "inventario": (inventario_headers, inventario_rows),
         "demanda": (demanda_headers, demanda_rows),
@@ -1699,8 +1824,16 @@ def export_activity_report(
 
     stamp = now.strftime("%Y%m%d_%H%M")
     if export_format == "xlsx":
-        content = build_excel_workbook(all_datasets)
-        filename = f"SmartWMS_BI_{period}_{stamp}.xlsx"
+        if dataset == "productos":
+            selected_xlsx = {
+                k: all_datasets[k]
+                for k in ("productos", "demanda", "demanda_detalle", "inventario")
+            }
+            content = build_excel_workbook(selected_xlsx)
+            filename = f"SmartWMS_Productos_{period}_{stamp}.xlsx"
+        else:
+            content = build_excel_workbook(all_datasets)
+            filename = f"SmartWMS_BI_{period}_{stamp}.xlsx"
         return Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

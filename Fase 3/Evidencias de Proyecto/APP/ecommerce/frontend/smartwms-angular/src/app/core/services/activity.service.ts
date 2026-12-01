@@ -13,6 +13,7 @@ export type ExportDataset =
   | 'usuarios'
   | 'pedidos'
   | 'metricas'
+  | 'productos'
   | 'actividad'
   | 'inventario'
   | 'demanda'

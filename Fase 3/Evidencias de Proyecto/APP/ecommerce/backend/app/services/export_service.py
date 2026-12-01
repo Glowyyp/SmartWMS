@@ -23,6 +23,7 @@ DATASET_DEFINITIONS: dict[str, tuple[str, str]] = {
     "usuarios": ("Usuarios", "usuarios.csv"),
     "pedidos": ("Pedidos", "pedidos.csv"),
     "metricas": ("Métricas de rendimiento", "metricas_rendimiento.csv"),
+    "productos": ("Métricas de productos", "metricas_productos.csv"),
     "actividad": ("Actividad (LOG)", "actividad_log.csv"),
     "inventario": ("Movimientos de inventario", "movimientos_inventario.csv"),
     "demanda": ("Demanda de productos", "demanda_productos.csv"),
