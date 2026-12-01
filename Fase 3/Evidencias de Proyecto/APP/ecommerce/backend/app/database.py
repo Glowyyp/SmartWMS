@@ -108,7 +108,17 @@ def get_db():
 def create_tables() -> None:
     """Crea todas las tablas definidas en los modelos ORM. Llamar al startup."""
     # Importar modelos para que Base los registre antes de create_all
-    from app.models import order, order_item, inventory, user, user_session, work_order, warehouse  # noqa: F401
+    from app.models import (  # noqa: F401
+        order,
+        order_item,
+        inventory,
+        user,
+        user_session,
+        audit_log,
+        stock_adjustment,
+        work_order,
+        warehouse,
+    )
     Base.metadata.create_all(bind=engine)
     migrate_schema()
 
@@ -136,6 +146,9 @@ _SCHEMA_MIGRATIONS: dict[str, dict[str, str]] = {
     },
     "orders": {
         "payment_status":         "VARCHAR(30) NOT NULL DEFAULT 'pending'",
+    },
+    "work_order_items": {
+        "product_id":             "INTEGER",
     },
 }
 

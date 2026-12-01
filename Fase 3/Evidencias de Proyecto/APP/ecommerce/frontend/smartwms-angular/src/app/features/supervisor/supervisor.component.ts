@@ -28,6 +28,7 @@ import {
   ProductInventory,
   PendingReception,
   StockStatus,
+  STOCK_DEDUCTION_REASONS,
   resolveStockStatus,
   getStockStatusLabel,
   getStockStatusChipClass,
@@ -36,6 +37,11 @@ import { UsersService, UserRecord } from '../../core/services/users.service';
 import {
   ActivityService,
   ActivityOverview,
+  ActivityPeriod,
+  AuditLogEntry,
+  ExportDataset,
+  ExportFormat,
+  ProductDemandItem,
   UserActivitySummary,
   UserActivityDetail,
   SessionLog,
@@ -165,22 +171,77 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   lowStockCount = computed(() => this.criticalStockCount());
 
-  // ── Usuarios y Registro de Actividad / Métricas ────────────────────────────
+  // ── Usuarios y Registro de Actividad / Métricas / Auditoría / Demanda ──────
   users = signal<UserRecord[]>([]);
   usersLoading = signal(false);
   userColumns = ['id', 'email', 'full_name', 'role', 'is_active', 'created_at'];
 
+  readonly stockDeductionReasons = STOCK_DEDUCTION_REASONS;
+  readonly activityPeriodOptions: { value: ActivityPeriod; label: string }[] = [
+    { value: 'daily', label: 'Diario' },
+    { value: 'weekly', label: 'Semanal' },
+    { value: 'monthly', label: 'Mensual' },
+    { value: 'annual', label: 'Anual' },
+  ];
+  readonly auditActionOptions: { value: string; label: string }[] = [
+    { value: 'all', label: 'Todas las acciones' },
+    { value: 'stock_deduction', label: 'Baja de stock' },
+    { value: 'work_order_dispatched', label: 'Pedido completado' },
+    { value: 'work_order_created', label: 'Pedido creado' },
+    { value: 'work_order_updated', label: 'Pedido actualizado' },
+    { value: 'work_order_assigned', label: 'Pedido asignado' },
+    { value: 'work_order_cancelled', label: 'Pedido cancelado' },
+    { value: 'product_created', label: 'Producto creado' },
+    { value: 'product_updated', label: 'Producto editado' },
+    { value: 'reception_confirmed', label: 'Recepción confirmada' },
+    { value: 'putaway_registered', label: 'Movimiento Putaway' },
+    { value: 'layout_updated', label: 'Cambio en Layout' },
+    { value: 'export_bi', label: 'Exportación BI' },
+    { value: 'session_login', label: 'Inicio de sesión' },
+    { value: 'session_logout', label: 'Cierre de sesión' },
+  ];
+
+  isSupervisorRole = computed(() => this.userRole() === 'supervisor');
+
+  // Modal Restar stock (Sección 2.2 - 2.4)
+  showDeductStockModal = signal(false);
+  deductProductId = signal<number | null>(null);
+  deductQuantity = signal<number>(1);
+  deductReasonCategory = signal<string>('');
+  deductReasonDetail = signal<string>('');
+  deductConfirmStep = signal<boolean>(false);
+  deductSubmitting = signal<boolean>(false);
+  deductError = signal<string>('');
+  private deductIdempotencyKey = '';
+
+  deductSelectedProduct = computed<ProductInventory | null>(() => {
+    const id = this.deductProductId();
+    if (id === null) return null;
+    return this.products().find(p => p.id === id) ?? null;
+  });
+
   activityOverview = signal<ActivityOverview | null>(null);
   activityLoading = signal(false);
   activityError = signal('');
-  activityDays = signal<number>(7);
+  activityPeriod = signal<ActivityPeriod>('weekly');
   activitySearch = signal('');
   activityStatusFilter = signal<'' | 'online' | 'offline'>('');
+  comparisonMetric = signal<'orders' | 'usage'>('orders');
+
+  // Auditoría (LOG)
+  auditLogs = signal<AuditLogEntry[]>([]);
+  auditLogsLoading = signal(false);
+  auditActionFilter = signal<string>('all');
+  auditSearch = signal<string>('');
+
+  // Exportación BI (exclusiva Supervisor)
+  showExportMenu = signal(false);
+  exportingBi = signal(false);
 
   selectedActivityUserId = signal<number | null>(null);
   selectedUserDetail = signal<UserActivityDetail | null>(null);
   selectedUserDetailLoading = signal(false);
-  selectedUserDetailDays = signal<number>(14);
+  selectedUserDetailPeriod = signal<ActivityPeriod>('weekly');
 
   filteredActivityUsers = computed<UserActivitySummary[]>(() => {
     const overview = this.activityOverview();
@@ -216,12 +277,27 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   maxComparisonUserSeconds = computed(() => {
     const list = this.activityOverview()?.users ?? [];
-    return Math.max(1, ...list.map(u => u.total_duration_seconds));
+    return Math.max(1, ...list.map(u => u.period_duration_seconds || u.total_duration_seconds));
+  });
+
+  maxComparisonOrders = computed(() => {
+    const list = this.activityOverview()?.users ?? [];
+    return Math.max(1, ...list.map(u => u.orders_completed_period));
   });
 
   maxUserDetailDailySeconds = computed(() => {
     const pts = this.selectedUserDetail()?.daily_activity ?? [];
     return Math.max(1, ...pts.map(p => p.duration_seconds));
+  });
+
+  maxDemandTimelineUnits = computed(() => {
+    const pts = this.activityOverview()?.product_demand?.timeline ?? [];
+    return Math.max(1, ...pts.map(p => p.units_requested));
+  });
+
+  maxMostRequestedUnits = computed(() => {
+    const items = this.activityOverview()?.product_demand?.most_requested ?? [];
+    return Math.max(1, ...items.map(i => i.total_units));
   });
 
   // ── Pedidos de Bodega (Work Orders) ────────────────────────────────────────
@@ -425,10 +501,13 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
     // Poll métricas de actividad cada 15 s
     this.activityPollSub = interval(15000).pipe(
-      switchMap(() => this.activityService.getOverview(this.activityDays()))
+      switchMap(() => this.activityService.getOverview(this.activityPeriod()))
     ).subscribe({
       next: overview => {
         this.activityOverview.set(overview);
+        if (this.auditActionFilter() === 'all' && !this.auditSearch().trim()) {
+          this.auditLogs.set(overview.recent_audit_logs ?? []);
+        }
         const selId = this.selectedActivityUserId();
         if (selId !== null && this.activeTab() === 2) {
           this.refreshSelectedUserDetailSilent(selId);
@@ -616,6 +695,8 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   updateNewProduct(field: string, value: string | number): void {
     if (this.editingProduct()) {
+      // Sección 2.1: El stock físico es estrictamente de solo lectura al editar un producto
+      if (field === 'stock_quantity') return;
       this.editingProduct.update(p => p ? { ...p, [field]: value } : null);
     } else {
       this.newProduct.update(p => ({ ...p, [field]: value }));
@@ -640,10 +721,12 @@ export class SupervisorComponent implements OnInit, OnDestroy {
       return;
     }
     this.addingProduct.set(true);
-    
+
     if (isEdit) {
       const editProd = this.editingProduct()!;
-      this.inventoryService.updateProduct(editProd.id, editProd).subscribe({
+      // Nunca enviar stock_quantity en PUT (solo lectura)
+      const { stock_quantity: _lockedStock, ...editablePayload } = editProd;
+      this.inventoryService.updateProduct(editProd.id, editablePayload).subscribe({
         next: updated => {
           this.products.update(list => list.map(item => {
             if (item.id !== updated.id) return item;
@@ -679,6 +762,112 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     }
   }
 
+  // ── Modal Restar stock (Secciones 2.2 - 2.4) ───────────────────────────────
+  openDeductStockModal(product?: ProductInventory): void {
+    const target = product
+      ?? this.products().find(p => p.available_qty > 0)
+      ?? this.products()[0]
+      ?? null;
+    this.deductProductId.set(target ? target.id : null);
+    this.deductQuantity.set(1);
+    this.deductReasonCategory.set('');
+    this.deductReasonDetail.set('');
+    this.deductConfirmStep.set(false);
+    this.deductSubmitting.set(false);
+    this.deductError.set('');
+    this.deductIdempotencyKey = this.createIdempotencyKey();
+    this.showDeductStockModal.set(true);
+  }
+
+  closeDeductStockModal(): void {
+    if (this.deductSubmitting()) return;
+    this.showDeductStockModal.set(false);
+    this.deductConfirmStep.set(false);
+    this.deductError.set('');
+  }
+
+  onDeductProductChange(productId: number | string): void {
+    const parsed = Number(productId);
+    this.deductProductId.set(Number.isFinite(parsed) && parsed > 0 ? parsed : null);
+    this.deductQuantity.set(1);
+    this.deductConfirmStep.set(false);
+    this.deductError.set('');
+  }
+
+  validateDeductStockForm(): string | null {
+    const prod = this.deductSelectedProduct();
+    if (!prod) return 'Debes seleccionar un producto del inventario.';
+    const qty = Number(this.deductQuantity());
+    if (!Number.isInteger(qty) || qty <= 0) {
+      return 'La cantidad a retirar debe ser un número entero mayor a cero.';
+    }
+    if (qty > prod.available_qty) {
+      return `No puedes retirar ${qty} unidad(es). Disponible para retiro: ${prod.available_qty} (stock físico: ${prod.stock_quantity}, reservado: ${prod.reserved_qty}).`;
+    }
+    const reasonCat = this.deductReasonCategory().trim();
+    if (!reasonCat) {
+      return 'El motivo de la disminución es obligatorio.';
+    }
+    if (reasonCat === 'Retiro por otro motivo' && !this.deductReasonDetail().trim()) {
+      return 'Debes especificar el motivo personalizado antes de confirmar.';
+    }
+    return null;
+  }
+
+  proceedDeductConfirmation(): void {
+    const err = this.validateDeductStockForm();
+    if (err) {
+      this.deductError.set(err);
+      return;
+    }
+    this.deductError.set('');
+    this.deductConfirmStep.set(true);
+  }
+
+  confirmDeductStock(): void {
+    if (this.deductSubmitting()) return;
+    const err = this.validateDeductStockForm();
+    if (err) {
+      this.deductError.set(err);
+      this.deductConfirmStep.set(false);
+      return;
+    }
+    const prod = this.deductSelectedProduct()!;
+    this.deductSubmitting.set(true);
+    this.deductError.set('');
+
+    this.inventoryService.deductStock(prod.id, {
+      quantity: Number(this.deductQuantity()),
+      reason_category: this.deductReasonCategory().trim(),
+      reason_detail: this.deductReasonDetail().trim() || null,
+      idempotency_key: this.deductIdempotencyKey,
+    }).subscribe({
+      next: res => {
+        this.products.update(list => list.map(item => item.id === res.product.id ? res.product : item));
+        if (this.editingProduct()?.id === res.product.id) {
+          this.editingProduct.set({ ...res.product });
+        }
+        this.deductSubmitting.set(false);
+        this.showDeductStockModal.set(false);
+        this.deductConfirmStep.set(false);
+        this.snackBar.open(`✅ ${res.message}`, 'OK', { duration: 5500 });
+        this.loadActivityOverview();
+      },
+      error: httpErr => {
+        this.deductSubmitting.set(false);
+        this.deductConfirmStep.set(false);
+        this.deductError.set(httpErr?.error?.detail ?? 'Error al registrar la disminución de stock.');
+      },
+    });
+  }
+
+  private createIdempotencyKey(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `deduct-${crypto.randomUUID()}`;
+    }
+    return `deduct-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   deleteProduct(id: number, sku: string): void {
     if (!confirm(`¿Eliminar el producto ${sku}? Esta acción no se puede deshacer.`)) return;
     this.inventoryService.deleteProduct(id).subscribe({
@@ -711,14 +900,19 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     return u.last_seen_at || u.last_login_at || null;
   }
 
-  // ── Actividad y Métricas de Usuarios ───────────────────────────────────────
+  // ── Actividad, Productividad, Auditoría, Demanda y Exportación BI ──────────
   loadActivityOverview(): void {
     this.activityLoading.set(true);
     this.activityError.set('');
-    this.activityService.getOverview(this.activityDays()).subscribe({
+    this.activityService.getOverview(this.activityPeriod()).subscribe({
       next: data => {
         this.activityOverview.set(data);
         this.activityLoading.set(false);
+        if (this.auditActionFilter() === 'all' && !this.auditSearch().trim()) {
+          this.auditLogs.set(data.recent_audit_logs ?? []);
+        } else {
+          this.loadAuditLogs();
+        }
         const selId = this.selectedActivityUserId();
         if (selId !== null) {
           this.refreshSelectedUserDetailSilent(selId);
@@ -731,9 +925,116 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     });
   }
 
-  onActivityDaysChange(days: number): void {
-    this.activityDays.set(Number(days) || 7);
+  onActivityPeriodChange(period: ActivityPeriod): void {
+    this.activityPeriod.set(period);
+    this.selectedUserDetailPeriod.set(period);
     this.loadActivityOverview();
+    this.loadAuditLogs();
+  }
+
+  getActivityPeriodLabel(period: ActivityPeriod | string): string {
+    const found = this.activityPeriodOptions.find(p => p.value === period);
+    return found ? found.label : 'Semanal';
+  }
+
+  loadAuditLogs(): void {
+    this.auditLogsLoading.set(true);
+    this.activityService.getAuditLogs({
+      period: this.activityPeriod(),
+      actionType: this.auditActionFilter(),
+      search: this.auditSearch(),
+      limit: 150,
+    }).subscribe({
+      next: rows => {
+        this.auditLogs.set(rows);
+        this.auditLogsLoading.set(false);
+      },
+      error: () => this.auditLogsLoading.set(false),
+    });
+  }
+
+  onAuditFilterChange(): void {
+    this.loadAuditLogs();
+  }
+
+  getAuditBadgeClass(actionType: string): string {
+    switch (actionType) {
+      case 'stock_deduction':
+      case 'work_order_cancelled':
+      case 'product_deleted':
+      case 'reception_cancelled':
+        return 'chip-danger';
+      case 'work_order_dispatched':
+      case 'reception_confirmed':
+      case 'product_created':
+        return 'chip-success';
+      case 'product_updated':
+      case 'work_order_updated':
+      case 'layout_updated':
+        return 'chip-warning';
+      case 'export_bi':
+        return 'chip-primary';
+      default:
+        return 'chip-info';
+    }
+  }
+
+  getDemandTrendLabel(item: ProductDemandItem): string {
+    if (item.trend === 'new') return 'Nuevo';
+    if (item.trend === 'up') return `+${item.evolution_percent}%`;
+    if (item.trend === 'down') return `${item.evolution_percent}%`;
+    return '0%';
+  }
+
+  getDemandTrendClass(trend: ProductDemandItem['trend']): string {
+    if (trend === 'up') return 'chip-success';
+    if (trend === 'down') return 'chip-danger';
+    if (trend === 'new') return 'chip-primary';
+    return 'chip-muted';
+  }
+
+  exportBiReport(format: ExportFormat, dataset: ExportDataset = 'all'): void {
+    if (!this.isSupervisorRole()) {
+      this.snackBar.open('⛔ Exportación exclusiva para usuarios con rol Supervisor.', 'Cerrar', { duration: 4000 });
+      return;
+    }
+    if (this.exportingBi()) return;
+    this.exportingBi.set(true);
+    this.showExportMenu.set(false);
+
+    this.activityService.exportReport(format, this.activityPeriod(), dataset).subscribe({
+      next: resp => {
+        this.exportingBi.set(false);
+        const blob = resp.body;
+        if (!blob) {
+          this.snackBar.open('El servidor devolvió un archivo vacío.', 'Cerrar', { duration: 4000 });
+          return;
+        }
+        const disposition = resp.headers.get('content-disposition') ?? '';
+        const match = disposition.match(/filename="?([^"]+)"?/i);
+        const ext = format === 'xlsx' ? 'xlsx' : (dataset === 'all' ? 'zip' : 'csv');
+        const filename = match?.[1] ?? `SmartWMS_BI_${this.activityPeriod()}_${dataset}.${ext}`;
+
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+
+        this.snackBar.open(`✅ Reporte descargado: ${filename}`, 'OK', { duration: 4000 });
+        this.loadAuditLogs();
+      },
+      error: err => {
+        this.exportingBi.set(false);
+        const msg = err?.status === 403
+          ? 'Acceso denegado: exportación exclusiva para el rol Supervisor.'
+          : 'No se pudo generar el archivo de exportación.';
+        this.snackBar.open(`❌ ${msg}`, 'Cerrar', { duration: 5000 });
+      },
+    });
   }
 
   selectActivityUser(userId: number): void {
@@ -742,12 +1043,13 @@ export class SupervisorComponent implements OnInit, OnDestroy {
       return;
     }
     this.selectedActivityUserId.set(userId);
+    this.selectedUserDetailPeriod.set(this.activityPeriod());
     this.loadUserActivityDetail(userId);
   }
 
   loadUserActivityDetail(userId: number): void {
     this.selectedUserDetailLoading.set(true);
-    this.activityService.getUserDetail(userId, this.selectedUserDetailDays(), 50).subscribe({
+    this.activityService.getUserDetail(userId, this.selectedUserDetailPeriod(), 50).subscribe({
       next: detail => {
         this.selectedUserDetail.set(detail);
         this.selectedUserDetailLoading.set(false);
@@ -764,13 +1066,13 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   }
 
   private refreshSelectedUserDetailSilent(userId: number): void {
-    this.activityService.getUserDetail(userId, this.selectedUserDetailDays(), 50).subscribe({
+    this.activityService.getUserDetail(userId, this.selectedUserDetailPeriod(), 50).subscribe({
       next: detail => this.selectedUserDetail.set(detail),
     });
   }
 
-  onUserDetailDaysChange(days: number): void {
-    this.selectedUserDetailDays.set(Number(days) || 14);
+  onUserDetailPeriodChange(period: ActivityPeriod): void {
+    this.selectedUserDetailPeriod.set(period);
     const id = this.selectedActivityUserId();
     if (id !== null) {
       this.loadUserActivityDetail(id);

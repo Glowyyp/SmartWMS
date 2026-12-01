@@ -45,11 +45,31 @@ async def lifespan(app: FastAPI):
     from app.database import SessionLocal
     from app.core.presence import reconcile_stale_sessions
     from app.core.stock_status import sync_inventory_stock_statuses
+    from app.models.inventory import ProductInventory
+    from app.models.work_order import WorkOrderItem
     from app.services.order_service import seed_inventory
     from app.services.layout_service import ensure_default_layout
     with SessionLocal() as db:
         seed_inventory(db)
         ensure_default_layout(db)
+        # Backfill product_id en ítems históricos de pedidos sin alterar product_name histórico
+        missing_items = db.query(WorkOrderItem).filter(WorkOrderItem.product_id.is_(None)).all()
+        if missing_items:
+            skus = list({it.sku for it in missing_items})
+            id_by_sku = {
+                row.sku: row.id
+                for row in db.query(ProductInventory.id, ProductInventory.sku)
+                .filter(ProductInventory.sku.in_(skus))
+                .all()
+            }
+            updated_items = 0
+            for it in missing_items:
+                pid = id_by_sku.get(it.sku)
+                if pid is not None:
+                    it.product_id = pid
+                    updated_items += 1
+            if updated_items > 0:
+                db.commit()
         if sync_inventory_stock_statuses(db) > 0:
             db.commit()
         reconcile_stale_sessions(db)

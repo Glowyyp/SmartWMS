@@ -650,7 +650,10 @@
             <button mat-stroked-button (click)="loadInventory()">
               <mat-icon>refresh</mat-icon> Actualizar
             </button>
-            <button mat-flat-button color="primary" (click)="showAddForm.set(!showAddForm())" id="toggle-add-form-btn">
+            <button mat-stroked-button color="warn" id="btn-open-deduct-stock" (click)="openDeductStockModal()">
+              <mat-icon>remove_circle_outline</mat-icon> Restar stock
+            </button>
+            <button mat-flat-button color="primary" (click)="editingProduct.set(null); showAddForm.set(!showAddForm())" id="toggle-add-form-btn">
               <mat-icon>{{ showAddForm() ? 'close' : 'add' }}</mat-icon>
               {{ showAddForm() ? 'Cancelar' : 'Agregar Producto' }}
             </button>
@@ -675,10 +678,21 @@
                   (input)="updateNewProduct('product_name', $any($event.target).value)" />
               </div>
               <div class="form-field">
-                <label class="form-label">{{ editingProduct() ? 'Stock Físico' : 'Stock Físico Inicial' }}</label>
+                <label class="form-label" style="display:flex; align-items:center; gap:5px;">
+                  {{ editingProduct() ? 'Stock Físico' : 'Stock Físico Inicial' }}
+                  @if (editingProduct()) {
+                    <span class="readonly-pill"><mat-icon>lock</mat-icon> Solo lectura</span>
+                  }
+                </label>
                 <input class="form-input" id="new-stock" type="number" min="0" placeholder="0"
+                  [class.readonly-locked]="editingProduct() !== null"
                   [value]="editingProduct() ? editingProduct()?.stock_quantity : newProduct().stock_quantity"
+                  [readonly]="editingProduct() !== null"
+                  [disabled]="editingProduct() !== null"
                   (input)="updateNewProduct('stock_quantity', +$any($event.target).value)" />
+                @if (editingProduct()) {
+                  <small class="readonly-hint">No editable manualmente. Usa "Restar stock" para bajas auditadas o "Recepciones" para ingresos.</small>
+                }
               </div>
               <div class="form-field">
                 <label class="form-label">Precio Unitario *</label>
@@ -750,6 +764,7 @@
               <tr>
                 <th>SKU</th>
                 <th>Producto</th>
+                <th>Stock Físico</th>
                 <th>Disponible</th>
                 <th>Reservado</th>
                 <th>Por llegar</th>
@@ -762,6 +777,7 @@
                 <tr class="table-row" [class.expanded-parent]="expandedProductQrId() === p.id">
                   <td><code class="mono">{{ p.sku }}</code></td>
                   <td>{{ p.product_name }}</td>
+                  <td><strong>{{ p.stock_quantity }}</strong></td>
                   <td>
                     <span class="stock-value"
                       [class.healthy]="getStockStatus(p) === 'healthy'"
@@ -792,6 +808,12 @@
                     </span>
                   </td>
                   <td style="white-space: nowrap">
+                    <button mat-icon-button color="warn"
+                      [disabled]="p.available_qty <= 0"
+                      matTooltip="Restar stock (con motivo obligatorio)" matTooltipPosition="above" matTooltipClass="wms-tooltip"
+                      (click)="openDeductStockModal(p)" [id]="'deduct-product-' + p.id">
+                      <mat-icon>remove_circle_outline</mat-icon>
+                    </button>
                     <button mat-icon-button color="primary"
                       matTooltip="Editar" matTooltipPosition="above" matTooltipClass="wms-tooltip"
                       (click)="editProduct(p)" [id]="'edit-product-' + p.id">
@@ -813,7 +835,7 @@
                 </tr>
                 @if (expandedProductQrId() === p.id) {
                   <tr class="expanded-detail-row">
-                    <td colspan="7" class="expanded-detail-cell">
+                    <td colspan="8" class="expanded-detail-cell">
                       <div class="product-qr-panel" [id]="'qr-panel-' + p.id">
                         <div class="qr-card-box">
                           @if (getProductCodeMode(p.id) === 'qr') {
@@ -861,27 +883,78 @@
       </section>
     }
 
-    <!-- ── TAB 2: USUARIOS Y REGISTRO DE ACTIVIDAD / MÉTRICAS ───────────── -->
+    <!-- ── TAB 2: USUARIOS Y REGISTRO DE ACTIVIDAD / MÉTRICAS / AUDITORÍA / DEMANDA ── -->
     @if (activeTab() === 2) {
       <section class="panel-section">
         <div class="section-header">
           <div>
             <h1 class="section-title">Usuarios y Registro de Actividad</h1>
             <p class="section-subtitle">
-              Seguimiento automático de conexiones, tiempos de uso e historial por usuario
+              Rendimiento por usuario, auditoría permanente (LOG), demanda de productos y conexiones
               @if (activityOverview(); as ov) {
-                · Timeout por inactividad: {{ ov.summary.session_timeout_seconds }}s
+                · Período: <strong>{{ ov.summary.period_label }}</strong>
+                · Timeout: {{ ov.summary.session_timeout_seconds }}s
               }
             </p>
           </div>
           <div class="header-actions">
-            <select id="activity-days-filter" class="status-select"
-              [ngModel]="activityDays()" (ngModelChange)="onActivityDaysChange($event)">
-              <option [ngValue]="7">Últimos 7 días</option>
-              <option [ngValue]="14">Últimos 14 días</option>
-              <option [ngValue]="30">Últimos 30 días</option>
-            </select>
-            <button mat-stroked-button id="btn-refresh-activity" (click)="loadUsers(); loadActivityOverview()">
+            <!-- Selector de período (Sección 1.2) -->
+            <div class="period-segmented" role="group" aria-label="Selector de período" id="activity-period-selector">
+              @for (opt of activityPeriodOptions; track opt.value) {
+                <button type="button"
+                  class="period-btn"
+                  [id]="'period-btn-' + opt.value"
+                  [class.active]="activityPeriod() === opt.value"
+                  (click)="onActivityPeriodChange(opt.value)">
+                  {{ opt.label }}
+                </button>
+              }
+            </div>
+
+            <!-- Exportación BI — EXCLUSIVA ROL SUPERVISOR (Sección 3.1 - 3.4) -->
+            @if (isSupervisorRole()) {
+              <div class="export-dropdown-wrap">
+                <button mat-flat-button color="primary" type="button" id="btn-export-bi"
+                  [disabled]="exportingBi()"
+                  (click)="showExportMenu.set(!showExportMenu())">
+                  <mat-icon>download</mat-icon>
+                  {{ exportingBi() ? 'Exportando...' : 'Exportar métricas y actividad' }}
+                </button>
+                @if (showExportMenu()) {
+                  <div class="export-menu" id="export-bi-menu">
+                    <div class="export-menu-header">
+                      <span>Exportar para Power BI · {{ getActivityPeriodLabel(activityPeriod()) }}</span>
+                      <button mat-icon-button type="button" (click)="showExportMenu.set(false)"><mat-icon>close</mat-icon></button>
+                    </div>
+                    <button type="button" class="export-option primary" id="export-xlsx-all" (click)="exportBiReport('xlsx', 'all')">
+                      <mat-icon>table_view</mat-icon>
+                      <div>
+                        <strong>Excel completo (.xlsx)</strong>
+                        <small>Hojas: Usuarios, Pedidos, Métricas, LOG, Inventario, Demanda y Sesiones</small>
+                      </div>
+                    </button>
+                    <button type="button" class="export-option" id="export-csv-zip" (click)="exportBiReport('csv', 'all')">
+                      <mat-icon>folder_zip</mat-icon>
+                      <div>
+                        <strong>Paquete CSV completo Power BI (.zip)</strong>
+                        <small>Todos los datasets en CSV UTF-8 BOM listos para importar</small>
+                      </div>
+                    </button>
+                    <div class="export-divider">Datasets CSV individuales</div>
+                    <div class="export-csv-grid">
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'demanda')">Demanda productos</button>
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'metricas')">Rendimiento</button>
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'actividad')">Auditoría LOG</button>
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'inventario')">Mov. inventario</button>
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'pedidos')">Pedidos</button>
+                      <button type="button" class="export-chip-btn" (click)="exportBiReport('csv', 'usuarios')">Usuarios</button>
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+
+            <button mat-stroked-button id="btn-refresh-activity" (click)="loadUsers(); loadActivityOverview(); loadAuditLogs()">
               <mat-icon>refresh</mat-icon> Actualizar
             </button>
           </div>
@@ -894,53 +967,59 @@
           <mat-progress-bar mode="indeterminate"></mat-progress-bar>
         }
 
-        <!-- 1. KPIs Generales de Supervisión (3.4) -->
+        <!-- 1. KPIs Generales de Supervisión y Productividad -->
         @if (activityOverview(); as ov) {
           <div class="bi-grid activity-kpi-grid">
             <div class="bi-card bi-card--purple">
               <mat-icon>group</mat-icon>
-              <h3>Usuarios Registrados</h3>
+              <h3>Usuarios</h3>
               <p class="bi-value" id="kpi-total-users">{{ ov.summary.total_users }}</p>
-              <p class="bi-subtitle">Visibles según rol ({{ getRoleLabel(userRole()) }})</p>
+              <p class="bi-subtitle">{{ ov.summary.online_users }} conectado(s) · {{ ov.summary.offline_users }} offline</p>
             </div>
             <div class="bi-card bi-card--success">
-              <mat-icon>wifi</mat-icon>
-              <h3>Conectados Actualmente</h3>
-              <p class="bi-value" id="kpi-online-users">{{ ov.summary.online_users }}</p>
-              <p class="bi-subtitle">{{ ov.summary.active_sessions_count }} sesión(es) activa(s) ahora</p>
+              <mat-icon>task_alt</mat-icon>
+              <h3>Pedidos Completados</h3>
+              <p class="bi-value" id="kpi-orders-period">{{ ov.summary.total_orders_completed_period }}</p>
+              <p class="bi-subtitle">{{ ov.summary.period_label }} · {{ ov.summary.total_orders_completed_all_time }} históricos</p>
             </div>
             <div class="bi-card bi-card--info">
-              <mat-icon>wifi_off</mat-icon>
-              <h3>Desconectados</h3>
-              <p class="bi-value" id="kpi-offline-users">{{ ov.summary.offline_users }}</p>
-              <p class="bi-subtitle">Sin actividad reciente</p>
+              <mat-icon>timer</mat-icon>
+              <h3>Tiempo Prom. Prep.</h3>
+              <p class="bi-value" id="kpi-avg-prep">{{ formatDuration(ov.summary.avg_prep_seconds_period) }}</p>
+              <p class="bi-subtitle">Total prep.: {{ formatDuration(ov.summary.total_prep_seconds_period) }}</p>
             </div>
             <div class="bi-card bi-card--primary">
               <mat-icon>schedule</mat-icon>
-              <h3>Tiempo Total de Uso</h3>
-              <p class="bi-value" id="kpi-total-usage">{{ formatDuration(ov.summary.total_usage_seconds) }}</p>
-              <p class="bi-subtitle">{{ ov.summary.total_sessions_count }} sesiones · {{ formatDuration(ov.summary.period_usage_seconds) }} en {{ activityDays() }}d</p>
+              <h3>Tiempo de Uso</h3>
+              <p class="bi-value" id="kpi-total-usage">{{ formatDuration(ov.summary.period_usage_seconds) }}</p>
+              <p class="bi-subtitle">{{ ov.summary.period_label }} · {{ ov.summary.total_sessions_count }} sesiones totales</p>
+            </div>
+            <div class="bi-card bi-card--warning">
+              <mat-icon>trending_up</mat-icon>
+              <h3>Demanda del Período</h3>
+              <p class="bi-value" id="kpi-units-demand">{{ ov.summary.total_units_requested_period }}</p>
+              <p class="bi-subtitle">uds en {{ ov.product_demand.unique_products_count }} producto(s) · {{ ov.summary.audit_events_period }} eventos LOG</p>
             </div>
           </div>
 
-          <!-- 2. Gráficos de Actividad Diaria y Comparativa entre Usuarios (3.3 / 3.4) -->
+          <!-- 2. Gráficos de Actividad del Período y Comparativa de Rendimiento -->
           <div class="activity-charts-grid">
             <div class="chart-card">
               <div class="chart-card-header">
-                <h2 class="subsection-title"><mat-icon>bar_chart</mat-icon> Actividad Diaria ({{ activityDays() }} días)</h2>
-                <span class="chart-meta">Total período: <strong>{{ formatDuration(ov.summary.period_usage_seconds) }}</strong></span>
+                <h2 class="subsection-title"><mat-icon>bar_chart</mat-icon> Actividad ({{ ov.summary.period_label }})</h2>
+                <span class="chart-meta">Uso: <strong>{{ formatDuration(ov.summary.period_usage_seconds) }}</strong> · <strong>{{ ov.summary.total_orders_completed_period }}</strong> ped.</span>
               </div>
               <div class="bar-chart-vertical">
                 @for (pt of ov.daily_activity; track pt.date) {
                   <div class="vbar-col"
-                    [matTooltip]="pt.label + ': ' + formatDuration(pt.duration_seconds) + ' · ' + pt.sessions_count + ' sesión(es) · ' + pt.active_users_count + ' usuario(s)'"
+                    [matTooltip]="pt.label + ': ' + formatDuration(pt.duration_seconds) + ' · ' + pt.sessions_count + ' ses. · ' + pt.orders_completed + ' pedido(s) · ' + pt.units_requested + ' uds'"
                     matTooltipPosition="above" matTooltipClass="wms-tooltip">
                     <span class="vbar-value">{{ pt.duration_seconds > 0 ? formatCompactDuration(pt.duration_seconds) : '' }}</span>
                     <div class="vbar-track">
                       <div class="vbar-fill" [style.height.%]="getBarPercent(pt.duration_seconds, maxOverviewDailySeconds())"></div>
                     </div>
                     <span class="vbar-label">{{ pt.label }}</span>
-                    <span class="vbar-sub">{{ pt.sessions_count }}s</span>
+                    <span class="vbar-sub">{{ pt.orders_completed > 0 ? (pt.orders_completed + 'p') : (pt.sessions_count + 's') }}</span>
                   </div>
                 }
               </div>
@@ -948,8 +1027,11 @@
 
             <div class="chart-card">
               <div class="chart-card-header">
-                <h2 class="subsection-title"><mat-icon>leaderboard</mat-icon> Comparativa de Uso por Usuario</h2>
-                <span class="chart-meta">Haz clic para ver detalle</span>
+                <h2 class="subsection-title"><mat-icon>leaderboard</mat-icon> Comparativa entre Usuarios</h2>
+                <div class="mini-toggle-group">
+                  <button type="button" class="mini-toggle-btn" [class.active]="comparisonMetric() === 'orders'" (click)="comparisonMetric.set('orders')">Pedidos</button>
+                  <button type="button" class="mini-toggle-btn" [class.active]="comparisonMetric() === 'usage'" (click)="comparisonMetric.set('usage')">Tiempo uso</button>
+                </div>
               </div>
               <div class="hbar-list">
                 @for (u of ov.users.slice(0, 8); track u.user_id) {
@@ -961,12 +1043,21 @@
                         {{ u.user_name }}
                         <span class="role-badge" [ngClass]="getRoleBadgeClass(u.role)">{{ getRoleLabel(u.role) }}</span>
                       </span>
-                      <span class="hbar-val">{{ formatDuration(u.total_duration_seconds) }} · {{ u.total_sessions }} ses.</span>
+                      @if (comparisonMetric() === 'orders') {
+                        <span class="hbar-val">
+                          <strong>{{ u.orders_completed_period }} ped.</strong>
+                          · prom {{ formatDuration(u.avg_prep_seconds) }}
+                        </span>
+                      } @else {
+                        <span class="hbar-val">{{ formatDuration(u.period_duration_seconds) }} · {{ u.period_sessions_count }} ses.</span>
+                      }
                     </div>
                     <div class="hbar-track">
                       <div class="hbar-fill"
                         [class.online]="u.is_online"
-                        [style.width.%]="getBarPercent(u.total_duration_seconds, maxComparisonUserSeconds())">
+                        [style.width.%]="comparisonMetric() === 'orders'
+                          ? getBarPercent(u.orders_completed_period, maxComparisonOrders())
+                          : getBarPercent(u.period_duration_seconds, maxComparisonUserSeconds())">
                       </div>
                     </div>
                   </div>
@@ -978,7 +1069,7 @@
             </div>
           </div>
 
-          <!-- 3. Detalle Individual del Usuario Seleccionado (3.2 & 3.3) -->
+          <!-- 3. Detalle Individual del Usuario Seleccionado -->
           @if (selectedActivityUserId() !== null) {
             <div class="user-detail-panel" id="user-activity-detail-panel">
               @if (selectedUserDetailLoading() && !selectedUserDetail()) {
@@ -1004,11 +1095,11 @@
                     </div>
                   </div>
                   <div class="header-actions">
-                    <select id="user-detail-days-filter" class="status-select"
-                      [ngModel]="selectedUserDetailDays()" (ngModelChange)="onUserDetailDaysChange($event)">
-                      <option [ngValue]="7">Últimos 7 días</option>
-                      <option [ngValue]="14">Últimos 14 días</option>
-                      <option [ngValue]="30">Últimos 30 días</option>
+                    <select id="user-detail-period-filter" class="status-select"
+                      [ngModel]="selectedUserDetailPeriod()" (ngModelChange)="onUserDetailPeriodChange($event)">
+                      @for (opt of activityPeriodOptions; track opt.value) {
+                        <option [value]="opt.value">{{ opt.label }}</option>
+                      }
                     </select>
                     <button mat-icon-button type="button" (click)="closeActivityUserDetail()"
                       matTooltip="Cerrar detalle" matTooltipClass="wms-tooltip">
@@ -1017,53 +1108,51 @@
                   </div>
                 </div>
 
-                <!-- Estadísticas Individuales (3.3) -->
+                <!-- Métricas Individuales de Productividad y Conexión (1.1 & 3.3) -->
                 <div class="user-metrics-grid">
-                  <div class="mini-metric-card">
-                    <span class="mini-metric-label">Tiempo Total Conectado</span>
-                    <strong class="mini-metric-value">{{ formatDuration(detail.user.total_duration_seconds) }}</strong>
-                    <span class="mini-metric-sub">Acumulado histórico</span>
+                  <div class="mini-metric-card accent-card">
+                    <span class="mini-metric-label">Pedidos ({{ detail.period_label }})</span>
+                    <strong class="mini-metric-value">{{ detail.user.orders_completed_period }}</strong>
+                    <span class="mini-metric-sub">{{ detail.user.units_picked_period }} unidades preparadas</span>
+                  </div>
+                  <div class="mini-metric-card accent-card">
+                    <span class="mini-metric-label">Total Pedidos Históricos</span>
+                    <strong class="mini-metric-value">{{ detail.user.orders_completed_total }}</strong>
+                    <span class="mini-metric-sub">Pedidos completados totales</span>
+                  </div>
+                  <div class="mini-metric-card accent-card">
+                    <span class="mini-metric-label">Tiempo Prom. Prep.</span>
+                    <strong class="mini-metric-value">{{ formatDuration(detail.user.avg_prep_seconds) }}</strong>
+                    <span class="mini-metric-sub">Histórico: {{ formatDuration(detail.user.avg_prep_seconds_all_time) }}</span>
+                  </div>
+                  <div class="mini-metric-card accent-card">
+                    <span class="mini-metric-label">Tiempo Total Prep.</span>
+                    <strong class="mini-metric-value">{{ formatDuration(detail.user.total_prep_seconds) }}</strong>
+                    <span class="mini-metric-sub">Histórico: {{ formatDuration(detail.user.total_prep_seconds_all_time) }}</span>
                   </div>
                   <div class="mini-metric-card">
-                    <span class="mini-metric-label">Promedio por Sesión</span>
-                    <strong class="mini-metric-value">{{ formatDuration(detail.user.avg_session_seconds) }}</strong>
-                    <span class="mini-metric-sub">{{ detail.user.total_sessions }} sesión(es) iniciadas</span>
-                  </div>
-                  <div class="mini-metric-card">
-                    <span class="mini-metric-label">Actividad Hoy / 7 días</span>
-                    <strong class="mini-metric-value">{{ formatDuration(detail.user.today_duration_seconds) }}</strong>
-                    <span class="mini-metric-sub">Semanal: {{ formatDuration(detail.user.week_duration_seconds) }}</span>
-                  </div>
-                  <div class="mini-metric-card">
-                    <span class="mini-metric-label">Frecuencia de Uso</span>
-                    <strong class="mini-metric-value">{{ detail.user.sessions_last_7_days }} ses./sem</strong>
-                    <span class="mini-metric-sub">{{ detail.user.active_days_last_30_days }} día(s) activos (30d) · {{ detail.user.avg_sessions_per_active_day }} ses/día</span>
-                  </div>
-                  <div class="mini-metric-card">
-                    <span class="mini-metric-label">Última Conexión</span>
-                    <strong class="mini-metric-value small-val">
-                      {{ detail.user.last_login_at ? (detail.user.last_login_at | date:'dd/MM/yyyy HH:mm') : 'Sin registro' }}
-                    </strong>
-                    <span class="mini-metric-sub">Origen: {{ getClientTypeLabel(detail.user.last_client_type) }}</span>
+                    <span class="mini-metric-label">Tiempo Conectado</span>
+                    <strong class="mini-metric-value">{{ formatDuration(detail.user.period_duration_seconds) }}</strong>
+                    <span class="mini-metric-sub">Total: {{ formatDuration(detail.user.total_duration_seconds) }} · {{ detail.user.total_sessions }} ses.</span>
                   </div>
                   <div class="mini-metric-card">
                     <span class="mini-metric-label">Última Actividad</span>
                     <strong class="mini-metric-value small-val">
-                      {{ detail.user.last_activity_at ? (detail.user.last_activity_at | date:'dd/MM/yyyy HH:mm:ss') : 'Sin registro' }}
+                      {{ detail.user.last_activity_at ? (detail.user.last_activity_at | date:'dd/MM/yyyy HH:mm') : 'Sin registro' }}
                     </strong>
-                    <span class="mini-metric-sub">{{ detail.user.is_online ? 'Sesión activa' : 'Último latido registrado' }}</span>
+                    <span class="mini-metric-sub">Origen: {{ getClientTypeLabel(detail.user.last_client_type) }}</span>
                   </div>
                 </div>
 
-                <!-- Gráfico de Actividad Diaria del Usuario -->
+                <!-- Gráfico de Actividad del Usuario -->
                 <div class="user-daily-chart-box">
                   <h3 class="subsection-title" style="font-size: 14px; margin-bottom: 12px;">
-                    Actividad diaria de {{ detail.user.user_name }} ({{ selectedUserDetailDays() }} días)
+                    Actividad de {{ detail.user.user_name }} ({{ detail.period_label }})
                   </h3>
                   <div class="bar-chart-vertical compact">
                     @for (pt of detail.daily_activity; track pt.date) {
                       <div class="vbar-col"
-                        [matTooltip]="pt.label + ': ' + formatDuration(pt.duration_seconds) + ' (' + pt.sessions_count + ' sesiones)'"
+                        [matTooltip]="pt.label + ': ' + formatDuration(pt.duration_seconds) + ' · ' + pt.orders_completed + ' pedido(s)'"
                         matTooltipPosition="above" matTooltipClass="wms-tooltip">
                         <span class="vbar-value">{{ pt.duration_seconds > 0 ? formatCompactDuration(pt.duration_seconds) : '' }}</span>
                         <div class="vbar-track">
@@ -1075,7 +1164,43 @@
                   </div>
                 </div>
 
-                <!-- Historial de Conexiones del Usuario (3.2) -->
+                <!-- Pedidos Completados por el Usuario -->
+                <h3 class="subsection-title" style="font-size: 14px; margin: 18px 0 10px;">
+                  Historial de Pedidos Completados ({{ detail.completed_orders.length }} en {{ detail.period_label }})
+                </h3>
+                @if (detail.completed_orders.length > 0) {
+                  <div class="table-card">
+                    <table class="wms-table native-table">
+                      <thead>
+                        <tr>
+                          <th>N° Pedido</th>
+                          <th>Unidades</th>
+                          <th>Ítems</th>
+                          <th>Tiempo Preparación</th>
+                          <th>Completado</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (ord of detail.completed_orders; track ord.id) {
+                          <tr class="table-row">
+                            <td><code class="mono">{{ ord.order_number }}</code></td>
+                            <td><strong>{{ ord.total_units }} uds</strong></td>
+                            <td>{{ ord.items_count }} SKU(s) · {{ ord.packages_count }} bulto(s)</td>
+                            <td><strong>{{ formatDuration(ord.prep_seconds) }}</strong></td>
+                            <td>{{ ord.dispatched_at ? (ord.dispatched_at | date:'dd/MM/yyyy HH:mm') : '—' }}</td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                } @else {
+                  <div class="empty-location-box">
+                    <mat-icon>assignment_turned_in</mat-icon>
+                    <p>Sin pedidos completados por este usuario en el período {{ detail.period_label }}.</p>
+                  </div>
+                }
+
+                <!-- Historial de Conexiones del Usuario -->
                 <h3 class="subsection-title" style="font-size: 14px; margin: 18px 0 10px;">
                   Historial de Conexiones ({{ detail.sessions.length }} registros)
                 </h3>
@@ -1087,7 +1212,6 @@
                           <th>Fecha</th>
                           <th>Inicio</th>
                           <th>Finalización</th>
-                          <th>Última Actividad</th>
                           <th>Duración</th>
                           <th>Origen</th>
                           <th>Estado</th>
@@ -1105,7 +1229,6 @@
                                 <span class="healthy-text">En curso</span>
                               }
                             </td>
-                            <td>{{ sess.last_activity_at | date:'dd/MM HH:mm:ss' }}</td>
                             <td><strong>{{ formatDuration(sess.duration_seconds) }}</strong></td>
                             <td><span class="client-pill">{{ getClientTypeLabel(sess.client_type) }}</span></td>
                             <td>
@@ -1121,17 +1244,17 @@
                 } @else {
                   <div class="empty-location-box">
                     <mat-icon>history</mat-icon>
-                    <p>Este usuario aún no registra sesiones históricas desde la activación del módulo.</p>
+                    <p>Este usuario aún no registra sesiones históricas.</p>
                   </div>
                 }
               }
             </div>
           }
 
-          <!-- 4. Tabla General de Usuarios y sus Principales Métricas (3.4) -->
+          <!-- 4. Tabla General de Usuarios y Métricas de Productividad -->
           <div class="activity-table-section">
             <div class="layout-block-header">
-              <h2 class="subsection-title"><mat-icon>people</mat-icon> Usuarios y Métricas Individuales</h2>
+              <h2 class="subsection-title"><mat-icon>people</mat-icon> Usuarios y Rendimiento Individual</h2>
               <div class="header-actions">
                 <select id="activity-status-filter" class="status-select"
                   [ngModel]="activityStatusFilter()" (ngModelChange)="activityStatusFilter.set($event)">
@@ -1150,12 +1273,11 @@
                   <tr>
                     <th>Usuario</th>
                     <th>Estado</th>
-                    <th>Sesiones</th>
-                    <th>Tiempo Total</th>
-                    <th>Prom. / Sesión</th>
-                    <th>Hoy / 7 días</th>
-                    <th>Frecuencia</th>
-                    <th>Última Conexión</th>
+                    <th>Pedidos ({{ ov.summary.period_label }})</th>
+                    <th>Total Pedidos</th>
+                    <th>Prom. Prep.</th>
+                    <th>Total Prep.</th>
+                    <th>Uso ({{ ov.summary.period_label }})</th>
                     <th>Última Actividad</th>
                     <th></th>
                   </tr>
@@ -1181,22 +1303,26 @@
                           {{ u.is_online ? 'Conectado' : 'Desconectado' }}
                         </span>
                       </td>
-                      <td><strong>{{ u.total_sessions }}</strong></td>
-                      <td><strong>{{ formatDuration(u.total_duration_seconds) }}</strong></td>
-                      <td>{{ formatDuration(u.avg_session_seconds) }}</td>
                       <td>
-                        <div>{{ formatDuration(u.today_duration_seconds) }}</div>
-                        <small class="text-muted">7d: {{ formatDuration(u.week_duration_seconds) }}</small>
+                        <strong>{{ u.orders_completed_period }}</strong>
+                        @if (u.units_picked_period > 0) {
+                          <small class="text-muted"> ({{ u.units_picked_period }} uds)</small>
+                        }
                       </td>
-                      <td><span class="freq-tag">{{ u.frequency_label }}</span></td>
-                      <td>{{ u.last_login_at ? (u.last_login_at | date:'dd/MM HH:mm') : '—' }}</td>
+                      <td><strong>{{ u.orders_completed_total }}</strong></td>
+                      <td>{{ formatDuration(u.avg_prep_seconds) }}</td>
+                      <td>{{ formatDuration(u.total_prep_seconds) }}</td>
+                      <td>
+                        <div><strong>{{ formatDuration(u.period_duration_seconds) }}</strong></div>
+                        <small class="text-muted">{{ u.period_sessions_count }} ses. · Total {{ formatDuration(u.total_duration_seconds) }}</small>
+                      </td>
                       <td>{{ u.last_activity_at ? (u.last_activity_at | date:'dd/MM HH:mm') : '—' }}</td>
                       <td style="text-align: right;">
                         <button mat-stroked-button type="button" class="mini-move-btn"
                           [id]="'view-user-history-' + u.user_id"
                           (click)="$event.stopPropagation(); selectActivityUser(u.user_id)">
-                          <mat-icon>history</mat-icon>
-                          {{ selectedActivityUserId() === u.user_id ? 'Ocultar' : 'Historial' }}
+                          <mat-icon>insights</mat-icon>
+                          {{ selectedActivityUserId() === u.user_id ? 'Ocultar' : 'Detalle' }}
                         </button>
                       </td>
                     </tr>
@@ -1209,8 +1335,208 @@
             </div>
           </div>
 
-          <!-- 5. Actividad Reciente de los Usuarios (3.4) -->
-          <div class="activity-table-section" style="margin-top: 24px;">
+          <!-- 5. Estadísticas de Demanda de Productos (Sección 1.4) -->
+          <div class="activity-table-section" style="margin-top: 26px;" id="product-demand-section">
+            <div class="layout-block-header">
+              <h2 class="subsection-title">
+                <mat-icon>trending_up</mat-icon>
+                Demanda de Productos ({{ ov.product_demand.period_label }})
+              </h2>
+              <span class="text-muted">
+                Basado exclusivamente en pedidos completados ·
+                <strong>{{ ov.product_demand.total_units_requested }}</strong> uds en
+                <strong>{{ ov.product_demand.total_completed_orders }}</strong> pedido(s)
+              </span>
+            </div>
+
+            <!-- Evolución de la Demanda -->
+            <div class="chart-card" style="margin-bottom: 16px;">
+              <div class="chart-card-header">
+                <h3 class="subsection-title" style="font-size: 14px;"><mat-icon>show_chart</mat-icon> Evolución de la Demanda ({{ ov.product_demand.period_label }})</h3>
+                <span class="chart-meta">Unidades solicitadas por tramo</span>
+              </div>
+              <div class="bar-chart-vertical compact">
+                @for (pt of ov.product_demand.timeline; track pt.date) {
+                  <div class="vbar-col"
+                    [matTooltip]="pt.label + ': ' + pt.units_requested + ' uds en ' + pt.orders_count + ' pedido(s)'"
+                    matTooltipPosition="above" matTooltipClass="wms-tooltip">
+                    <span class="vbar-value">{{ pt.units_requested > 0 ? pt.units_requested : '' }}</span>
+                    <div class="vbar-track">
+                      <div class="vbar-fill demand-bar" [style.height.%]="getBarPercent(pt.units_requested, maxDemandTimelineUnits())"></div>
+                    </div>
+                    <span class="vbar-label">{{ pt.label }}</span>
+                  </div>
+                }
+              </div>
+            </div>
+
+            <!-- Rankings independientes: Más solicitados vs Menos solicitados -->
+            <div class="demand-rankings-grid">
+              <div class="table-card demand-card">
+                <div class="demand-card-head top">
+                  <mat-icon>arrow_upward</mat-icon>
+                  <h3>Productos más solicitados</h3>
+                  <span>Mayor a menor</span>
+                </div>
+                @if (ov.product_demand.most_requested.length > 0) {
+                  <table class="wms-table native-table compact-table">
+                    <thead>
+                      <tr>
+                        <th>Producto</th>
+                        <th>Uds</th>
+                        <th>Pedidos</th>
+                        <th>% Demanda</th>
+                        <th>Evolución</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (item of ov.product_demand.most_requested.slice(0, 10); track item.sku) {
+                        <tr class="table-row">
+                          <td>
+                            <div class="demand-prod-name">{{ item.product_name }}</div>
+                            <code class="mono" style="font-size: 11px;">{{ item.sku }}</code>
+                          </td>
+                          <td><strong>{{ item.total_units }}</strong></td>
+                          <td>{{ item.orders_count }}</td>
+                          <td>
+                            <div class="share-cell">
+                              <span>{{ item.share_percent }}%</span>
+                              <div class="share-track"><div class="share-fill" [style.width.%]="item.share_percent"></div></div>
+                            </div>
+                          </td>
+                          <td>
+                            <span class="status-chip" [ngClass]="getDemandTrendClass(item.trend)">
+                              {{ getDemandTrendLabel(item) }}
+                            </span>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                } @else {
+                  <div class="empty-state"><mat-icon>inventory</mat-icon><p>Sin pedidos completados en este período</p></div>
+                }
+              </div>
+
+              <div class="table-card demand-card">
+                <div class="demand-card-head low">
+                  <mat-icon>arrow_downward</mat-icon>
+                  <h3>Productos menos solicitados</h3>
+                  <span>Menor a mayor</span>
+                </div>
+                @if (ov.product_demand.least_requested.length > 0) {
+                  <table class="wms-table native-table compact-table">
+                    <thead>
+                      <tr>
+                        <th>Producto</th>
+                        <th>Uds</th>
+                        <th>Pedidos</th>
+                        <th>% Demanda</th>
+                        <th>Evolución</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (item of ov.product_demand.least_requested.slice(0, 10); track item.sku) {
+                        <tr class="table-row">
+                          <td>
+                            <div class="demand-prod-name">{{ item.product_name }}</div>
+                            <code class="mono" style="font-size: 11px;">{{ item.sku }}</code>
+                          </td>
+                          <td><strong>{{ item.total_units }}</strong></td>
+                          <td>{{ item.orders_count }}</td>
+                          <td>
+                            <div class="share-cell">
+                              <span>{{ item.share_percent }}%</span>
+                              <div class="share-track"><div class="share-fill low" [style.width.%]="item.share_percent"></div></div>
+                            </div>
+                          </td>
+                          <td>
+                            <span class="status-chip" [ngClass]="getDemandTrendClass(item.trend)">
+                              {{ getDemandTrendLabel(item) }}
+                            </span>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                } @else {
+                  <div class="empty-state"><mat-icon>inventory</mat-icon><p>Sin pedidos completados en este período</p></div>
+                }
+              </div>
+            </div>
+          </div>
+
+          <!-- 6. Registro de Auditoría (LOG) (Secciones 1.3 y 2.4) -->
+          <div class="activity-table-section" style="margin-top: 26px;" id="audit-log-section">
+            <div class="layout-block-header">
+              <h2 class="subsection-title"><mat-icon>fact_check</mat-icon> Registro de Auditoría (LOG)</h2>
+              <div class="header-actions">
+                <select id="audit-action-filter" class="status-select"
+                  [ngModel]="auditActionFilter()" (ngModelChange)="auditActionFilter.set($event); onAuditFilterChange()">
+                  @for (opt of auditActionOptions; track opt.value) {
+                    <option [value]="opt.value">{{ opt.label }}</option>
+                  }
+                </select>
+                <input id="audit-search-input" class="search-input" type="text" placeholder="Buscar en auditoría..."
+                  [ngModel]="auditSearch()" (ngModelChange)="auditSearch.set($event)" (keyup.enter)="onAuditFilterChange()" />
+                <button mat-stroked-button type="button" (click)="loadAuditLogs()">
+                  <mat-icon>search</mat-icon> Filtrar
+                </button>
+              </div>
+            </div>
+
+            @if (auditLogsLoading()) {
+              <mat-progress-bar mode="indeterminate"></mat-progress-bar>
+            }
+
+            <div class="table-card">
+              <table class="wms-table native-table compact-table">
+                <thead>
+                  <tr>
+                    <th>Fecha y Hora</th>
+                    <th>Usuario</th>
+                    <th>Acción</th>
+                    <th>Descripción</th>
+                    <th>Elemento</th>
+                    <th>Cant.</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (log of auditLogs(); track log.id) {
+                    <tr class="table-row">
+                      <td style="white-space: nowrap;"><code class="mono">{{ log.created_at | date:'dd/MM/yyyy HH:mm:ss' }}</code></td>
+                      <td>
+                        <div class="table-user-name">{{ log.user_name }}</div>
+                        <span class="role-badge" [ngClass]="getRoleBadgeClass(log.user_role)">{{ log.user_role_label }}</span>
+                      </td>
+                      <td>
+                        <span class="status-chip" [ngClass]="getAuditBadgeClass(log.action_type)">
+                          {{ log.action_label }}
+                        </span>
+                      </td>
+                      <td class="audit-desc-cell">{{ log.description }}</td>
+                      <td><code class="mono" style="font-size: 11.5px;">{{ log.entity_name || '—' }}</code></td>
+                      <td>
+                        @if (log.quantity_delta !== null && log.quantity_delta !== undefined) {
+                          <strong [class.critical-text]="log.quantity_delta < 0" [class.healthy-text]="log.quantity_delta > 0">
+                            {{ log.quantity_delta > 0 ? '+' + log.quantity_delta : log.quantity_delta }}
+                          </strong>
+                        } @else {
+                          <span class="text-muted">—</span>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+              @if (auditLogs().length === 0 && !auditLogsLoading()) {
+                <div class="empty-state"><mat-icon>fact_check</mat-icon><p>No hay eventos de auditoría para los filtros seleccionados</p></div>
+              }
+            </div>
+          </div>
+
+          <!-- 7. Actividad Reciente de Conexiones -->
+          <div class="activity-table-section" style="margin-top: 26px;">
             <div class="layout-block-header">
               <h2 class="subsection-title"><mat-icon>history</mat-icon> Actividad Reciente de Conexiones</h2>
               <span class="text-muted">Últimas {{ ov.recent_activity.length }} sesiones registradas</span>
@@ -2047,6 +2373,111 @@
     }
 
   </main>
+
+  <!-- Modal Restar Stock Físico (Secciones 2.2 - 2.4) -->
+  @if (showDeductStockModal()) {
+    <div class="wms-modal-backdrop" id="deduct-stock-modal-backdrop" (click)="closeDeductStockModal()">
+      <div class="wms-modal-card" id="deduct-stock-modal" (click)="$event.stopPropagation()">
+        <div class="wms-modal-header">
+          <h2><mat-icon>remove_circle_outline</mat-icon> Restar stock físico</h2>
+          <button mat-icon-button type="button" (click)="closeDeductStockModal()" [disabled]="deductSubmitting()">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+
+        @if (deductError()) {
+          <div class="error-banner"><mat-icon>error_outline</mat-icon> {{ deductError() }}</div>
+        }
+
+        <div class="form-field" style="margin-bottom: 12px;">
+          <label class="form-label">1. Producto afectado *</label>
+          <select id="deduct-product-select" class="form-input"
+            [ngModel]="deductProductId()"
+            (ngModelChange)="onDeductProductChange($event)"
+            [disabled]="deductSubmitting() || deductConfirmStep()">
+            @for (p of products(); track p.id) {
+              <option [ngValue]="p.id">{{ p.sku }} — {{ p.product_name }} (Físico: {{ p.stock_quantity }} · Disp: {{ p.available_qty }})</option>
+            }
+          </select>
+        </div>
+
+        @if (deductSelectedProduct(); as prod) {
+          <div class="deduct-stock-metrics">
+            <div><span>Stock físico actual</span><strong>{{ prod.stock_quantity }} uds</strong></div>
+            <div><span>Reservado</span><strong>{{ prod.reserved_qty }} uds</strong></div>
+            <div><span>Disponible para retiro</span><strong>{{ prod.available_qty }} uds</strong></div>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 12px;">
+            <label class="form-label">3. Cantidad a retirar *</label>
+            <input id="deduct-qty-input" class="form-input" type="number" min="1" [max]="prod.available_qty" step="1"
+              [ngModel]="deductQuantity()"
+              (ngModelChange)="deductQuantity.set(+$event); deductConfirmStep.set(false)"
+              [disabled]="deductSubmitting() || prod.available_qty <= 0" />
+          </div>
+
+          <div class="form-field" style="margin-bottom: 12px;">
+            <label class="form-label">4. Motivo obligatorio de la disminución *</label>
+            <select id="deduct-reason-select" class="form-input"
+              [ngModel]="deductReasonCategory()"
+              (ngModelChange)="deductReasonCategory.set($event); deductConfirmStep.set(false)"
+              [disabled]="deductSubmitting()">
+              <option value="">Selecciona un motivo obligatorio...</option>
+              @for (reason of stockDeductionReasons; track reason) {
+                <option [value]="reason">{{ reason }}</option>
+              }
+            </select>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 14px;">
+            <label class="form-label">
+              {{ deductReasonCategory() === 'Retiro por otro motivo' ? 'Motivo personalizado (obligatorio) *' : 'Detalle u observación (opcional)' }}
+            </label>
+            <textarea id="deduct-reason-detail" class="form-input" rows="2"
+              [placeholder]="deductReasonCategory() === 'Retiro por otro motivo' ? 'Describe el motivo exacto del retiro...' : 'Comentarios adicionales para auditoría...'"
+              [ngModel]="deductReasonDetail()"
+              (ngModelChange)="deductReasonDetail.set($event); deductConfirmStep.set(false)"
+              [disabled]="deductSubmitting()"></textarea>
+          </div>
+
+          @if (deductConfirmStep()) {
+            <div class="deduct-confirm-panel" id="deduct-confirm-panel">
+              <p><strong>5. Confirmación de la operación:</strong></p>
+              <p>
+                Retirar <strong>{{ deductQuantity() }}</strong> unidad(es) de <strong>{{ prod.product_name }}</strong>
+                (<code class="mono">{{ prod.sku }}</code>).
+              </p>
+              <p>
+                Stock físico: <strong>{{ prod.stock_quantity }}</strong> → <strong>{{ prod.stock_quantity - deductQuantity() }}</strong> uds ·
+                Motivo: <strong>{{ deductReasonCategory() }}</strong>
+                @if (deductReasonDetail().trim()) { ({{ deductReasonDetail().trim() }}) }
+              </p>
+              <small>Esta baja actualizará el stock automáticamente y creará un registro permanente en Auditoría (LOG).</small>
+            </div>
+          }
+
+          <div class="form-actions" style="justify-content: flex-end;">
+            <button mat-stroked-button type="button" (click)="closeDeductStockModal()" [disabled]="deductSubmitting()">Cancelar</button>
+            @if (!deductConfirmStep()) {
+              <button mat-flat-button color="warn" type="button" id="btn-review-deduct"
+                (click)="proceedDeductConfirmation()"
+                [disabled]="deductSubmitting() || prod.available_qty <= 0">
+                <mat-icon>arrow_forward</mat-icon> Revisar y confirmar
+              </button>
+            } @else {
+              <button mat-stroked-button type="button" (click)="deductConfirmStep.set(false)" [disabled]="deductSubmitting()">Modificar</button>
+              <button mat-flat-button color="warn" type="button" id="btn-confirm-deduct"
+                (click)="confirmDeductStock()"
+                [disabled]="deductSubmitting()">
+                <mat-icon>check_circle</mat-icon>
+                {{ deductSubmitting() ? 'Registrando...' : 'Confirmar baja de stock' }}
+              </button>
+            }
+          </div>
+        }
+      </div>
+    </div>
+  }
 
   <!-- Chatbot flotante compartido -->
   <app-chatbot></app-chatbot>

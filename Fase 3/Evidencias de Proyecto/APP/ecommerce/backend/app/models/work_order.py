@@ -100,9 +100,10 @@ class WorkOrderItem(Base):
         index=True,
     )
 
-    # Referencia al inventario por SKU (sin FK dura para flexibilidad)
+    # Referencia al inventario por SKU y product_id histórico (snapshot de nombre preservado)
+    product_id   = Column(Integer, nullable=True, index=True)
     sku          = Column(String(100), nullable=False, index=True)
-    product_name = Column(String(300), nullable=False)   # desnormalizado para evitar JOIN
+    product_name = Column(String(300), nullable=False)   # desnormalizado para preservar historial aunque cambie el nombre
     quantity     = Column(Integer, nullable=False)
 
     work_order = relationship("WorkOrder", back_populates="items")

@@ -34,6 +34,7 @@ from jose import JWTError
 from sqlalchemy.orm import Session
 
 from app.core import mfa
+from app.core.audit import format_role_label, format_user_display_name, record_audit_log
 from app.core.presence import (
     close_user_session,
     compute_user_online,
@@ -144,6 +145,16 @@ def require_supervisor_or_admin(current_user: User = Depends(get_current_user)) 
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Se requieren privilegios de supervisor o administrador",
+        )
+    return current_user
+
+
+def require_supervisor_only(current_user: User = Depends(get_current_user)) -> User:
+    """Dependencia exclusiva para el rol 'supervisor' (ej. exportación BI de actividad y métricas)."""
+    if current_user.role != "supervisor":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: esta funcionalidad es exclusiva para usuarios con rol Supervisor.",
         )
     return current_user
 
@@ -305,11 +316,23 @@ def login(
         )
 
     # Caso 3: MFA no requerido por política (compatibilidad hacia atrás)
+    client_t = detect_client_type(request)
     jti = open_user_session(
         user,
         db,
-        client_type=detect_client_type(request),
+        client_type=client_t,
         ip_address=extract_client_ip(request),
+    )
+    record_audit_log(
+        db,
+        user,
+        action_type="session_login",
+        description=(
+            f"El usuario {format_user_display_name(user)} ({format_role_label(user.role)}) "
+            f"inició sesión ({client_t})."
+        ),
+        entity_type="session",
+        entity_name=client_t,
     )
     db.commit()
     final_token = create_access_token({"sub": user.email, "role": user.role, "jti": jti})
@@ -422,11 +445,23 @@ def mfa_activate(
     user.mfa_enabled_at = datetime.now(timezone.utc)
     user.mfa_last_used_step = accepted_step
     mfa.register_success(user)
+    client_t = detect_client_type(request)
     jti = open_user_session(
         user,
         db,
-        client_type=detect_client_type(request),
+        client_type=client_t,
         ip_address=extract_client_ip(request),
+    )
+    record_audit_log(
+        db,
+        user,
+        action_type="session_login",
+        description=(
+            f"El usuario {format_user_display_name(user)} ({format_role_label(user.role)}) "
+            f"activó MFA e inició sesión ({client_t})."
+        ),
+        entity_type="session",
+        entity_name=client_t,
     )
     db.commit()
 
@@ -496,11 +531,23 @@ def mfa_verify(
     # Éxito: registrar paso y limpiar intentos fallidos
     user.mfa_last_used_step = accepted_step
     mfa.register_success(user)
+    client_t = detect_client_type(request)
     jti = open_user_session(
         user,
         db,
-        client_type=detect_client_type(request),
+        client_type=client_t,
         ip_address=extract_client_ip(request),
+    )
+    record_audit_log(
+        db,
+        user,
+        action_type="session_login",
+        description=(
+            f"El usuario {format_user_display_name(user)} ({format_role_label(user.role)}) "
+            f"inició sesión con MFA ({client_t})."
+        ),
+        entity_type="session",
+        entity_name=client_t,
     )
     db.commit()
 
@@ -665,6 +712,19 @@ def logout(
     """Cierra la sesión histórica activa, calcula su duración y marca al usuario como desconectado."""
     user, jti = _authenticate_access_token(token, db)
     closed = close_user_session(user, db, jti=jti, reason="logout")
+    record_audit_log(
+        db,
+        user,
+        action_type="session_logout",
+        description=(
+            f"El usuario {format_user_display_name(user)} ({format_role_label(user.role)}) "
+            f"cerró sesión."
+        ),
+        entity_type="session",
+        entity_id=str(closed.id) if closed else None,
+        entity_name=closed.client_type if closed else None,
+        commit=True,
+    )
     return {
         "status": "ok",
         "session_id": closed.id if closed else None,

@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.audit import format_role_label, format_user_display_name, record_audit_log
 from app.core.stock_status import sync_inventory_stock_statuses
 from app.database import get_db
 from app.models.inventory import ProductInventory
@@ -537,12 +538,28 @@ def create_work_order(
     for item, product in enriched_items:
         db.add(WorkOrderItem(
             work_order_id=wo.id,
+            product_id=product.id,
             sku=item.sku,
             product_name=product.product_name,
             quantity=item.quantity,
         ))
 
     _record_status_change(wo, None, wo.status, current_user, db, notes="Pedido creado")
+    total_units = sum(item.quantity for item, _ in enriched_items)
+    record_audit_log(
+        db,
+        current_user,
+        action_type="work_order_created",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+            f"creó el pedido {wo.order_number} con {total_units} unidad(es) ({len(enriched_items)} SKU)."
+        ),
+        entity_type="work_order",
+        entity_id=str(wo.id),
+        entity_name=wo.order_number,
+        quantity_delta=total_units,
+        metadata={"order_number": wo.order_number, "status": wo.status, "assigned_to": wo.assigned_operario_email},
+    )
 
     db.flush()
     sync_inventory_stock_statuses(db, [item.sku for item, _ in enriched_items])
@@ -688,6 +705,7 @@ def update_work_order(
         for item, product in enriched_items:
             db.add(WorkOrderItem(
                 work_order_id=wo.id,
+                product_id=product.id,
                 sku=item.sku,
                 product_name=product.product_name,
                 quantity=item.quantity,
@@ -703,10 +721,42 @@ def update_work_order(
             wo, old_status, wo.status, current_user, db,
             notes=f"Estado actualizado por {current_user.email}",
         )
-    elif wo.assigned_operario_email != old_operario:
-        _record_status_change(
-            wo, old_status, wo.status, current_user, db,
-            notes=f"Operario modificado a '{wo.assigned_operario_email or 'Sin asignar'}' por {current_user.email}",
+        total_units_wo = sum(it.quantity for it in wo.items)
+        action_key = "work_order_dispatched" if wo.status == "dispatched" else (
+            "work_order_cancelled" if wo.status == "cancelled" else "work_order_updated"
+        )
+        record_audit_log(
+            db,
+            current_user,
+            action_type=action_key,
+            description=(
+                f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+                f"actualizó el pedido {wo.order_number} de '{old_status}' a '{wo.status}' ({total_units_wo} uds)."
+            ),
+            entity_type="work_order",
+            entity_id=str(wo.id),
+            entity_name=wo.order_number,
+            quantity_delta=-total_units_wo if wo.status == "dispatched" else None,
+            metadata={"order_number": wo.order_number, "from_status": old_status, "to_status": wo.status},
+        )
+    elif wo.assigned_operario_email != old_operario or payload.items is not None:
+        if wo.assigned_operario_email != old_operario:
+            _record_status_change(
+                wo, old_status, wo.status, current_user, db,
+                notes=f"Operario modificado a '{wo.assigned_operario_email or 'Sin asignar'}' por {current_user.email}",
+            )
+        record_audit_log(
+            db,
+            current_user,
+            action_type="work_order_updated",
+            description=(
+                f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+                f"editó el pedido {wo.order_number}."
+            ),
+            entity_type="work_order",
+            entity_id=str(wo.id),
+            entity_name=wo.order_number,
+            metadata={"order_number": wo.order_number, "assigned_to": wo.assigned_operario_email},
         )
 
     old_skus = [it.sku for it in wo.items]
@@ -770,6 +820,19 @@ def assign_work_order(
     _record_status_change(
         wo, old_status, wo.status, current_user, db,
         notes=f"Operario asignado a '{wo.assigned_operario_email or 'Sin asignar'}' por {current_user.email}",
+    )
+    record_audit_log(
+        db,
+        current_user,
+        action_type="work_order_assigned",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+            f"asignó el pedido {wo.order_number} a {format_user_display_name(op_user) if op_user else 'Sin asignar'}."
+        ),
+        entity_type="work_order",
+        entity_id=str(wo.id),
+        entity_name=wo.order_number,
+        metadata={"order_number": wo.order_number, "assigned_to": wo.assigned_operario_email},
     )
 
     db.commit()
@@ -900,6 +963,25 @@ def dispatch_work_order(
             wo, old_status, "dispatched", current_user, db,
             notes=f"Pedido despachado por {current_user.email}{table_note}",
         )
+        total_dispatched_units = sum(it.quantity for it in wo.items)
+        record_audit_log(
+            db,
+            current_user,
+            action_type="work_order_dispatched",
+            description=(
+                f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+                f"completó y despachó el pedido {wo.order_number} ({total_dispatched_units} uds{table_note})."
+            ),
+            entity_type="work_order",
+            entity_id=str(wo.id),
+            entity_name=wo.order_number,
+            quantity_delta=-total_dispatched_units,
+            metadata={
+                "order_number": wo.order_number,
+                "units": total_dispatched_units,
+                "packing_table": payload.packing_table_code.strip().upper() if payload and payload.packing_table_code else None,
+            },
+        )
 
         db.flush()
         sync_inventory_stock_statuses(db, [it.sku for it in wo.items])
@@ -950,6 +1032,19 @@ def cancel_work_order(
     wo.cancelled_by_email = current_user.email
 
     _record_status_change(wo, old_status, "cancelled", current_user, db, notes="Pedido cancelado por supervisor")
+    record_audit_log(
+        db,
+        current_user,
+        action_type="work_order_cancelled",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+            f"canceló el pedido {wo.order_number}."
+        ),
+        entity_type="work_order",
+        entity_id=str(wo.id),
+        entity_name=wo.order_number,
+        metadata={"order_number": wo.order_number, "previous_status": old_status},
+    )
 
     db.flush()
     sync_inventory_stock_statuses(db, [it.sku for it in wo.items])

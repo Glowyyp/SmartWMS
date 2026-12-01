@@ -1,10 +1,23 @@
 // core/services/activity.service.ts
-// Servicio Angular para el módulo de Registro de Actividad y Métricas de Usuarios (Supervisor/Admin)
+// Servicio Angular para Actividad, Productividad, Auditoría (LOG), Demanda de Productos y Exportación BI
 
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
+
+export type ActivityPeriod = 'daily' | 'weekly' | 'monthly' | 'annual';
+export type ExportFormat = 'xlsx' | 'csv';
+export type ExportDataset =
+  | 'all'
+  | 'usuarios'
+  | 'pedidos'
+  | 'metricas'
+  | 'actividad'
+  | 'inventario'
+  | 'demanda'
+  | 'demanda_detalle'
+  | 'sesiones';
 
 export interface SessionLog {
   id: number;
@@ -27,6 +40,69 @@ export interface DailyActivityPoint {
   duration_seconds: number;
   sessions_count: number;
   active_users_count: number;
+  orders_completed: number;
+  units_requested: number;
+}
+
+export interface CompletedOrderSummary {
+  id: number;
+  order_number: string;
+  status: string;
+  created_at: string;
+  dispatched_at: string | null;
+  prep_seconds: number;
+  total_units: number;
+  items_count: number;
+  packages_count: number;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  user_id: number | null;
+  user_name: string;
+  user_role: string;
+  user_role_label: string;
+  action_type: string;
+  action_label: string;
+  description: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  entity_name: string | null;
+  quantity_delta: number | null;
+  created_at: string;
+}
+
+export interface ProductDemandItem {
+  product_id: number | null;
+  sku: string;
+  product_name: string;
+  total_units: number;
+  orders_count: number;
+  share_percent: number;
+  previous_period_units: number;
+  evolution_percent: number;
+  trend: 'up' | 'down' | 'stable' | 'new';
+  last_requested_at: string | null;
+}
+
+export interface DemandTimelinePoint {
+  date: string;
+  label: string;
+  units_requested: number;
+  orders_count: number;
+}
+
+export interface ProductDemand {
+  period: string;
+  period_label: string;
+  window_start: string;
+  window_end: string;
+  total_units_requested: number;
+  total_completed_orders: number;
+  unique_products_count: number;
+  most_requested: ProductDemandItem[];
+  least_requested: ProductDemandItem[];
+  timeline: DemandTimelinePoint[];
 }
 
 export interface UserActivitySummary {
@@ -39,6 +115,8 @@ export interface UserActivitySummary {
   is_online: boolean;
   total_sessions: number;
   total_duration_seconds: number;
+  period_sessions_count: number;
+  period_duration_seconds: number;
   avg_session_seconds: number;
   today_duration_seconds: number;
   week_duration_seconds: number;
@@ -50,9 +128,21 @@ export interface UserActivitySummary {
   last_login_at: string | null;
   last_activity_at: string | null;
   last_client_type: string | null;
+  // Productividad
+  orders_completed_total: number;
+  orders_completed_period: number;
+  units_picked_period: number;
+  avg_prep_seconds: number;
+  total_prep_seconds: number;
+  avg_prep_seconds_all_time: number;
+  total_prep_seconds_all_time: number;
 }
 
 export interface ActivityOverviewSummary {
+  period: string;
+  period_label: string;
+  window_start: string | null;
+  window_end: string | null;
   total_users: number;
   online_users: number;
   offline_users: number;
@@ -61,6 +151,12 @@ export interface ActivityOverviewSummary {
   total_usage_seconds: number;
   period_usage_seconds: number;
   session_timeout_seconds: number;
+  total_orders_completed_period: number;
+  total_orders_completed_all_time: number;
+  avg_prep_seconds_period: number;
+  total_prep_seconds_period: number;
+  total_units_requested_period: number;
+  audit_events_period: number;
 }
 
 export interface ActivityOverview {
@@ -68,12 +164,18 @@ export interface ActivityOverview {
   users: UserActivitySummary[];
   daily_activity: DailyActivityPoint[];
   recent_activity: SessionLog[];
+  product_demand: ProductDemand;
+  recent_audit_logs: AuditLogEntry[];
 }
 
 export interface UserActivityDetail {
   user: UserActivitySummary;
+  period: string;
+  period_label: string;
   daily_activity: DailyActivityPoint[];
   sessions: SessionLog[];
+  completed_orders: CompletedOrderSummary[];
+  audit_logs: AuditLogEntry[];
 }
 
 export function formatDuration(totalSeconds: number | null | undefined): string {
@@ -105,14 +207,14 @@ export class ActivityService {
 
   constructor(private http: HttpClient) {}
 
-  getOverview(days = 7): Observable<ActivityOverview> {
-    const params = new HttpParams().set('days', String(days));
+  getOverview(period: ActivityPeriod = 'weekly'): Observable<ActivityOverview> {
+    const params = new HttpParams().set('period', period);
     return this.http.get<ActivityOverview>(`${this.baseUrl}/overview`, { params });
   }
 
-  getUserDetail(userId: number, days = 14, limit = 50): Observable<UserActivityDetail> {
+  getUserDetail(userId: number, period: ActivityPeriod = 'weekly', limit = 50): Observable<UserActivityDetail> {
     const params = new HttpParams()
-      .set('days', String(days))
+      .set('period', period)
       .set('limit', String(limit));
     return this.http.get<UserActivityDetail>(`${this.baseUrl}/users/${userId}`, { params });
   }
@@ -123,5 +225,44 @@ export class ActivityService {
     if (options?.status) params = params.set('status', options.status);
     if (options?.limit) params = params.set('limit', String(options.limit));
     return this.http.get<SessionLog[]>(`${this.baseUrl}/sessions`, { params });
+  }
+
+  getAuditLogs(options?: {
+    period?: ActivityPeriod | 'all';
+    actionType?: string;
+    userId?: number;
+    search?: string;
+    limit?: number;
+  }): Observable<AuditLogEntry[]> {
+    let params = new HttpParams();
+    if (options?.period) params = params.set('period', options.period);
+    if (options?.actionType && options.actionType !== 'all') {
+      params = params.set('action_type', options.actionType);
+    }
+    if (options?.userId !== undefined) params = params.set('user_id', String(options.userId));
+    if (options?.search && options.search.trim()) params = params.set('search', options.search.trim());
+    if (options?.limit) params = params.set('limit', String(options.limit));
+    return this.http.get<AuditLogEntry[]>(`${this.baseUrl}/audit-logs`, { params });
+  }
+
+  getProductDemand(period: ActivityPeriod = 'weekly'): Observable<ProductDemand> {
+    const params = new HttpParams().set('period', period);
+    return this.http.get<ProductDemand>(`${this.baseUrl}/demand`, { params });
+  }
+
+  exportReport(
+    format: ExportFormat,
+    period: ActivityPeriod,
+    dataset: ExportDataset = 'all'
+  ): Observable<HttpResponse<Blob>> {
+    const params = new HttpParams()
+      .set('format', format)
+      .set('period', period)
+      .set('dataset', dataset);
+    return this.http.get(`${this.baseUrl}/export`, {
+      params,
+      responseType: 'blob',
+      observe: 'response',
+    });
   }
 }

@@ -19,6 +19,8 @@ from app.database import Base, engine, SessionLocal, migrate_schema
 from app.core.stock_status import sync_inventory_stock_statuses
 from app.models.user import User
 from app.models.user_session import UserSession
+from app.models.audit_log import AuditLog
+from app.models.stock_adjustment import InventoryStockAdjustment
 from app.models.inventory import ProductInventory
 from app.models.work_order import WorkOrder, WorkOrderItem, WorkOrderPackage
 from app.models.pending_reception import PendingReception

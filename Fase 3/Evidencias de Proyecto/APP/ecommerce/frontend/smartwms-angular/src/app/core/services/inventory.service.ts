@@ -95,6 +95,47 @@ export interface PendingReception {
   received_at: string | null;
 }
 
+export const STOCK_DEDUCTION_REASONS: readonly string[] = [
+  'Producto dañado',
+  'Producto vencido',
+  'Pérdida de inventario',
+  'Error de inventario',
+  'Retiro por otro motivo',
+] as const;
+
+export interface StockDeductionRequest {
+  quantity: number;
+  reason_category: string;
+  reason_detail?: string | null;
+  idempotency_key?: string;
+}
+
+export interface StockAdjustmentRecord {
+  id: number;
+  product_id: number | null;
+  sku: string;
+  product_name: string;
+  user_id: number | null;
+  user_name: string;
+  user_email: string | null;
+  user_role: string;
+  quantity_removed: number;
+  previous_stock: number;
+  resulting_stock: number;
+  reason_category: string;
+  reason_detail: string | null;
+  reason_full: string;
+  idempotency_key: string | null;
+  created_at: string;
+}
+
+export interface StockDeductionResponse {
+  message: string;
+  adjustment: StockAdjustmentRecord;
+  product: ProductInventory;
+  audit_log_id: number | null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class InventoryService {
   private readonly baseUrl = `${environment.apiUrl}/api/v1/inventory`;
@@ -164,5 +205,14 @@ export class InventoryService {
     notes?: string | null;
   }): Observable<any> {
     return this.http.post(`${this.baseUrl}/putaway`, payload);
+  }
+
+  deductStock(productId: number, payload: StockDeductionRequest): Observable<StockDeductionResponse> {
+    return this.http.post<StockDeductionResponse>(`${this.baseUrl}/${productId}/deduct-stock`, payload);
+  }
+
+  getStockAdjustments(sku?: string, limit = 100): Observable<StockAdjustmentRecord[]> {
+    const query = sku ? `?sku=${encodeURIComponent(sku)}&limit=${limit}` : `?limit=${limit}`;
+    return this.http.get<StockAdjustmentRecord[]>(`${this.baseUrl}/adjustments${query}`);
   }
 }

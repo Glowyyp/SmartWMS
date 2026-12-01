@@ -166,3 +166,49 @@ class PutawayResponse(BaseModel):
     available_qty: int
     unlocated_qty: int
     location_stocks: list[ProductLocationBreakdown] = []
+
+
+# ─── Baja / Disminución controlada de Stock Físico ────────────────────────────
+
+STOCK_DEDUCTION_REASONS: tuple[str, ...] = (
+    "Producto dañado",
+    "Producto vencido",
+    "Pérdida de inventario",
+    "Error de inventario",
+    "Retiro por otro motivo",
+)
+
+
+class StockDeductionIn(BaseModel):
+    quantity: int = Field(gt=0, description="Cantidad de unidades a retirar del stock físico (> 0)")
+    reason_category: str = Field(min_length=1, max_length=100, description="Motivo principal de la baja")
+    reason_detail: str | None = Field(default=None, max_length=500, description="Detalle o motivo personalizado")
+    idempotency_key: str | None = Field(default=None, max_length=100, description="Clave única para prevenir envíos duplicados")
+
+
+class StockAdjustmentOut(BaseModel):
+    id: int
+    product_id: int | None = None
+    sku: str
+    product_name: str
+    user_id: int | None = None
+    user_name: str
+    user_email: str | None = None
+    user_role: str
+    quantity_removed: int
+    previous_stock: int
+    resulting_stock: int
+    reason_category: str
+    reason_detail: str | None = None
+    reason_full: str
+    idempotency_key: str | None = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class StockDeductionOut(BaseModel):
+    message: str
+    adjustment: StockAdjustmentOut
+    product: ProductOut
+    audit_log_id: int | None = None

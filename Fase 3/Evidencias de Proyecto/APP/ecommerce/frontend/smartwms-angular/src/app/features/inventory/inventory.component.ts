@@ -22,11 +22,13 @@ import {
   InventoryService,
   ProductInventory,
   StockStatus,
+  STOCK_DEDUCTION_REASONS,
   resolveStockStatus,
   getStockStatusLabel,
 } from '../../core/services/inventory.service';
 import { AuthService } from '../../core/services/auth.service';
 import { MatDialogModule, MatDialog } from '@angular/material/dialog';
+import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 
 @Component({
   selector: 'app-inventory',
@@ -46,13 +48,32 @@ import { MatDialogModule, MatDialog } from '@angular/material/dialog';
     MatBadgeModule,
     MatTooltipModule,
     MatProgressBarModule,
-    MatDialogModule
+    MatDialogModule,
+    MatSnackBarModule,
   ],
   templateUrl: './inventory.component.html',
   styleUrls: ['./inventory.component.scss'],
 })
 export class InventoryComponent implements OnInit {
-  displayedColumns = ['sku', 'product_name', 'available_qty', 'reserved_qty', 'pending_quantity', 'dimensions', 'status'];
+  displayedColumns = ['sku', 'product_name', 'stock_quantity', 'available_qty', 'reserved_qty', 'pending_quantity', 'dimensions', 'status', 'actions'];
+  readonly deductionReasons = STOCK_DEDUCTION_REASONS;
+
+  // Modal Restar stock
+  showDeductModal = signal(false);
+  deductProductId = signal<number | null>(null);
+  deductQuantity = signal<number>(1);
+  deductReasonCategory = signal<string>('');
+  deductReasonDetail = signal<string>('');
+  deductConfirmStep = signal<boolean>(false);
+  deductSubmitting = signal<boolean>(false);
+  deductError = signal<string>('');
+  private deductIdempotencyKey = '';
+
+  deductSelectedProduct = computed<ProductInventory | null>(() => {
+    const id = this.deductProductId();
+    if (id === null) return null;
+    return this.allProducts().find((p) => p.id === id) ?? null;
+  });
 
   searchQuery = signal('');
   statusFilter = signal<'' | StockStatus>('');
@@ -91,7 +112,8 @@ export class InventoryComponent implements OnInit {
   constructor(
     private authService: AuthService,
     private inventoryService: InventoryService,
-    private dialog: MatDialog
+    private dialog: MatDialog,
+    private snackBar: MatSnackBar
   ) {}
 
   ngOnInit(): void {
@@ -115,6 +137,104 @@ export class InventoryComponent implements OnInit {
   getStockProgress(product: ProductInventory): number {
     const max = Math.max(1, product.reorder_point * 5);
     return Math.min((product.available_qty / max) * 100, 100);
+  }
+
+  openDeductModal(product?: ProductInventory): void {
+    const target = product ?? this.allProducts().find((p) => p.available_qty > 0) ?? this.allProducts()[0] ?? null;
+    this.deductProductId.set(target ? target.id : null);
+    this.deductQuantity.set(1);
+    this.deductReasonCategory.set('');
+    this.deductReasonDetail.set('');
+    this.deductConfirmStep.set(false);
+    this.deductSubmitting.set(false);
+    this.deductError.set('');
+    this.deductIdempotencyKey = this.generateIdempotencyKey();
+    this.showDeductModal.set(true);
+  }
+
+  closeDeductModal(): void {
+    if (this.deductSubmitting()) return;
+    this.showDeductModal.set(false);
+    this.deductConfirmStep.set(false);
+    this.deductError.set('');
+  }
+
+  onDeductProductChange(productId: number | string): void {
+    const parsed = Number(productId);
+    this.deductProductId.set(Number.isFinite(parsed) && parsed > 0 ? parsed : null);
+    this.deductQuantity.set(1);
+    this.deductConfirmStep.set(false);
+    this.deductError.set('');
+  }
+
+  validateDeductForm(): string | null {
+    const prod = this.deductSelectedProduct();
+    if (!prod) return 'Selecciona un producto válido.';
+    const qty = Number(this.deductQuantity());
+    if (!Number.isInteger(qty) || qty <= 0) return 'La cantidad a retirar debe ser un entero mayor a cero.';
+    if (qty > prod.available_qty) {
+      return `No puedes retirar ${qty} unidad(es). Disponible para retiro: ${prod.available_qty} (stock físico: ${prod.stock_quantity}, reservado: ${prod.reserved_qty}).`;
+    }
+    const cat = this.deductReasonCategory().trim();
+    if (!cat) return 'Debes seleccionar un motivo obligatorio.';
+    if (cat === 'Retiro por otro motivo' && !this.deductReasonDetail().trim()) {
+      return 'Debes especificar el motivo personalizado.';
+    }
+    return null;
+  }
+
+  proceedDeductConfirmation(): void {
+    const err = this.validateDeductForm();
+    if (err) {
+      this.deductError.set(err);
+      return;
+    }
+    this.deductError.set('');
+    this.deductConfirmStep.set(true);
+  }
+
+  confirmDeductStock(): void {
+    if (this.deductSubmitting()) return;
+    const err = this.validateDeductForm();
+    if (err) {
+      this.deductError.set(err);
+      this.deductConfirmStep.set(false);
+      return;
+    }
+    const prod = this.deductSelectedProduct()!;
+    this.deductSubmitting.set(true);
+    this.deductError.set('');
+
+    this.inventoryService
+      .deductStock(prod.id, {
+        quantity: Number(this.deductQuantity()),
+        reason_category: this.deductReasonCategory().trim(),
+        reason_detail: this.deductReasonDetail().trim() || null,
+        idempotency_key: this.deductIdempotencyKey,
+      })
+      .subscribe({
+        next: (res) => {
+          this.allProducts.update((list) =>
+            list.map((item) => (item.id === res.product.id ? res.product : item))
+          );
+          this.deductSubmitting.set(false);
+          this.showDeductModal.set(false);
+          this.deductConfirmStep.set(false);
+          this.snackBar.open(`✅ ${res.message}`, 'OK', { duration: 5000 });
+        },
+        error: (httpErr) => {
+          this.deductSubmitting.set(false);
+          this.deductConfirmStep.set(false);
+          this.deductError.set(httpErr?.error?.detail ?? 'No se pudo registrar la baja de stock.');
+        },
+      });
+  }
+
+  private generateIdempotencyKey(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `deduct-${crypto.randomUUID()}`;
+    }
+    return `deduct-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   }
 
   logout(): void {

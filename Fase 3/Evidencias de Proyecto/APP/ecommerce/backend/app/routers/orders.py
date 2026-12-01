@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status as http_sta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.audit import format_role_label, format_user_display_name, record_audit_log
 from app.database import get_db
 from app.models.inventory import ProductInventory
 from app.models.order import Order
@@ -283,6 +284,19 @@ def update_order_status(
         )
     old_status = order.status
     order.status = payload.status
+    record_audit_log(
+        db,
+        current_user,
+        action_type="order_status_updated",
+        description=(
+            f"{format_user_display_name(current_user)} ({format_role_label(current_user.role)}) "
+            f"cambió el estado de la orden {order.external_order_id} de '{old_status}' a '{order.status}'."
+        ),
+        entity_type="order",
+        entity_id=str(order.id),
+        entity_name=order.external_order_id,
+        metadata={"from_status": old_status, "to_status": order.status},
+    )
     db.commit()
     db.refresh(order)
     logger.info(

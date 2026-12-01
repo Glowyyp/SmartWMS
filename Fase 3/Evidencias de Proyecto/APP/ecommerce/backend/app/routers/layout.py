@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.audit import format_role_label, format_user_display_name, record_audit_log
 from app.database import get_db
 from app.models.inventory import ProductInventory
 from app.models.warehouse import ProductLocationStock, PutawayMovement, WarehouseLocation, WarehouseZone
@@ -320,7 +321,7 @@ def get_location_items(
 def create_table(
     payload: TableCreateIn,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     ensure_default_layout(db)
     clean_code = payload.code.strip().upper()
@@ -334,6 +335,20 @@ def create_table(
     clean_name = (payload.name or "").strip() or f"Mesa {clean_code}"
     loc = WarehouseLocation(code=clean_code, name=clean_name, location_type="table", zone_id=None)
     db.add(loc)
+    db.flush()
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"creó la mesa '{loc.code}' ({loc.name}) en el Layout."
+        ),
+        entity_type="layout_table",
+        entity_id=str(loc.id),
+        entity_name=f"{loc.code} — {loc.name}",
+    )
     db.commit()
     db.refresh(loc)
     return _serialize_location(loc, None, {}, {})
@@ -344,7 +359,7 @@ def update_table(
     table_id: int,
     payload: TableUpdateIn,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     loc = db.query(WarehouseLocation).filter(WarehouseLocation.id == table_id, WarehouseLocation.location_type == "table").first()
     if not loc:
@@ -370,15 +385,28 @@ def update_table(
 
     db.flush()
     _sync_location_products_after_rename(loc.id, db)
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"editó la mesa '{loc.code}' ({loc.name})."
+        ),
+        entity_type="layout_table",
+        entity_id=str(loc.id),
+        entity_name=f"{loc.code} — {loc.name}",
+    )
     db.commit()
-    return get_location_items(loc.id, db, _)
+    return get_location_items(loc.id, db, current_user)
 
 
 @router.delete("/tables/{table_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_table(
     table_id: int,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     loc = db.query(WarehouseLocation).filter(WarehouseLocation.id == table_id, WarehouseLocation.location_type == "table").first()
     if not loc:
@@ -399,7 +427,21 @@ def delete_table(
             ),
         )
 
+    code_snap, name_snap = loc.code, loc.name
     db.delete(loc)
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"eliminó la mesa '{code_snap}' ({name_snap})."
+        ),
+        entity_type="layout_table",
+        entity_id=str(table_id),
+        entity_name=f"{code_snap} — {name_snap}",
+    )
     db.commit()
 
 
@@ -409,7 +451,7 @@ def delete_table(
 def create_zone(
     payload: ZoneCreateIn,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     ensure_default_layout(db)
     clean_code = payload.code.strip().upper()
@@ -448,6 +490,19 @@ def create_zone(
         db.flush()
         created_racks.append(_serialize_location(rack, zone, {}, {}))
 
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"creó la zona '{zone.code}' ({zone.name}) con {len(created_racks)} estantería(s)."
+        ),
+        entity_type="layout_zone",
+        entity_id=str(zone.id),
+        entity_name=f"Zona {zone.code} — {zone.name}",
+    )
     db.commit()
     return LayoutZoneOut(
         id=zone.id,
@@ -465,7 +520,7 @@ def update_zone(
     zone_id: int,
     payload: ZoneUpdateIn,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     zone = db.query(WarehouseZone).filter(WarehouseZone.id == zone_id).first()
     if not zone:
@@ -492,8 +547,21 @@ def update_zone(
     if payload.color is not None and payload.color.strip():
         zone.color = payload.color.strip()
 
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"editó la zona '{zone.code}' ({zone.name})."
+        ),
+        entity_type="layout_zone",
+        entity_id=str(zone.id),
+        entity_name=f"Zona {zone.code} — {zone.name}",
+    )
     db.commit()
-    overview = get_warehouse_layout(db, _)
+    overview = get_warehouse_layout(db, current_user)
     return next(z for z in overview.zones if z.id == zone.id)
 
 
@@ -501,7 +569,7 @@ def update_zone(
 def delete_zone(
     zone_id: int,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     zone = db.query(WarehouseZone).filter(WarehouseZone.id == zone_id).first()
     if not zone:
@@ -521,7 +589,21 @@ def delete_zone(
             detail=f"No se puede eliminar la zona '{zone.code}' porque tiene estanterías ocupadas: {detail_list}.",
         )
 
+    code_snap, name_snap = zone.code, zone.name
     db.delete(zone)
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"eliminó la zona '{code_snap}' ({name_snap})."
+        ),
+        entity_type="layout_zone",
+        entity_id=str(zone_id),
+        entity_name=f"Zona {code_snap} — {name_snap}",
+    )
     db.commit()
 
 
@@ -532,7 +614,7 @@ def create_rack(
     zone_id: int,
     payload: RackCreateIn,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     zone = db.query(WarehouseZone).filter(WarehouseZone.id == zone_id).first()
     if not zone:
@@ -549,6 +631,20 @@ def create_rack(
     clean_name = (payload.name or "").strip() or f"Estantería {clean_code}"
     rack = WarehouseLocation(code=clean_code, name=clean_name, location_type="rack", zone_id=zone.id)
     db.add(rack)
+    db.flush()
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"creó la estantería '{rack.code}' en Zona {zone.code}."
+        ),
+        entity_type="layout_rack",
+        entity_id=str(rack.id),
+        entity_name=f"{rack.code} — {rack.name}",
+    )
     db.commit()
     db.refresh(rack)
     return _serialize_location(rack, zone, {}, {})
@@ -559,7 +655,7 @@ def update_rack(
     rack_id: int,
     payload: RackUpdateIn,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     rack = db.query(WarehouseLocation).filter(WarehouseLocation.id == rack_id, WarehouseLocation.location_type == "rack").first()
     if not rack:
@@ -585,15 +681,28 @@ def update_rack(
 
     db.flush()
     _sync_location_products_after_rename(rack.id, db)
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"editó la estantería '{rack.code}' ({rack.name})."
+        ),
+        entity_type="layout_rack",
+        entity_id=str(rack.id),
+        entity_name=f"{rack.code} — {rack.name}",
+    )
     db.commit()
-    return get_location_items(rack.id, db, _)
+    return get_location_items(rack.id, db, current_user)
 
 
 @router.delete("/racks/{rack_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_rack(
     rack_id: int,
     db: Session = Depends(get_db),
-    _: object = Depends(require_supervisor_or_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
     rack = db.query(WarehouseLocation).filter(WarehouseLocation.id == rack_id, WarehouseLocation.location_type == "rack").first()
     if not rack:
@@ -611,5 +720,19 @@ def delete_rack(
             detail=f"La estantería {rack.code} tiene {int(occupied_qty)} unidad(es) almacenadas. Vacíala antes de eliminarla.",
         )
 
+    code_snap, name_snap = rack.code, rack.name
     db.delete(rack)
+    record_audit_log(
+        db,
+        current_user,
+        action_type="layout_updated",
+        description=(
+            f"El usuario {format_user_display_name(current_user)} "
+            f"({format_role_label(getattr(current_user, 'role', None))}) "
+            f"eliminó la estantería '{code_snap}' ({name_snap})."
+        ),
+        entity_type="layout_rack",
+        entity_id=str(rack_id),
+        entity_name=f"{code_snap} — {name_snap}",
+    )
     db.commit()
