@@ -2422,25 +2422,57 @@
     @if (activeTab() === 5) {
       <section class="panel-section">
         <div class="section-header">
-          <h1 class="section-title">Telemetría IoT</h1>
-          <p class="section-subtitle">Última actualización: {{ iotData().lastUpdate | date:'HH:mm:ss' }}</p>
+          <div>
+            <h1 class="section-title">Telemetría IoT</h1>
+            <p class="section-subtitle">
+              @if (iotData().lastUpdate) {
+                Última lectura: {{ iotData().lastUpdate | date:'dd/MM/yyyy HH:mm:ss' }}
+              } @else {
+                Esperando lecturas del sensor...
+              }
+              @if (iotData().locationCode) {
+                · Ubicación: <strong>{{ iotData().locationCode }}</strong> ({{ iotData().locationName }})
+              }
+              @if (iotData().macAddress) {
+                · Sensor: <code class="mono">{{ iotData().macAddress }}</code>
+              }
+            </p>
+          </div>
+          <div class="header-actions">
+            <span class="status-chip" [ngClass]="iotConnected() ? 'chip-success' : 'chip-danger'">
+              {{ iotConnected() ? '● En vivo (10s)' : '● Sin conexión' }}
+            </span>
+            <button mat-stroked-button type="button" (click)="loadIoTTelemetry()" [disabled]="iotLoading()">
+              <mat-icon>refresh</mat-icon> Actualizar
+            </button>
+          </div>
         </div>
+
+        @if (iotLoading()) { <mat-progress-bar mode="indeterminate"></mat-progress-bar> }
+        @if (iotError()) {
+          <div class="error-banner"><mat-icon>error_outline</mat-icon> {{ iotError() }}</div>
+        }
+
         @if (iotData().impactAlert) {
           <div class="impact-alert">
             <mat-icon>vibration</mat-icon>
             <div>
-              <strong>ALERTA DE IMPACTO DETECTADA</strong>
-              <p>Sensor de cuarentena activado en Zona D. Revisión requerida. (US-IOT-02)</p>
+              <strong>ALERTA DE MOVIMIENTO / IMPACTO DETECTADA</strong>
+              <p>
+                Sensor activado en {{ iotData().locationName || iotData().locationCode || 'bodega' }}
+                @if (iotData().macAddress) { (MAC: {{ iotData().macAddress }}) }. Revisión requerida. (US-IOT-02)
+              </p>
             </div>
           </div>
         }
+
         <div class="iot-grid">
           <div class="iot-card" [class.warning]="iotData().temperature > 25">
             <mat-icon class="iot-icon">thermostat</mat-icon>
             <h3>Temperatura</h3>
             <p class="iot-value">{{ iotData().temperature }}°C</p>
             <p class="iot-threshold">Umbral máx: 25°C (US-IOT-01)</p>
-            <mat-progress-bar mode="determinate" [value]="(iotData().temperature / 30) * 100"
+            <mat-progress-bar mode="determinate" [value]="(iotData().temperature / 40) * 100"
               [color]="iotData().temperature > 25 ? 'warn' : 'primary'">
             </mat-progress-bar>
           </div>
@@ -2455,9 +2487,64 @@
           </div>
           <div class="iot-card" [class.alert]="iotData().impactAlert">
             <mat-icon class="iot-icon">vibration</mat-icon>
-            <h3>Sensor de Impacto</h3>
+            <h3>Sensor de Movimiento / Impacto</h3>
             <p class="iot-value">{{ iotData().impactAlert ? 'ALERTA' : 'Normal' }}</p>
-            <p class="iot-threshold">Zona D — Cuarentena (US-IOT-02)</p>
+            <p class="iot-threshold">{{ iotData().locationName || 'Zona monitoreada' }} (US-IOT-02)</p>
+          </div>
+        </div>
+
+        <!-- Historial reciente de lecturas reales desde Cloud Run smartwms-iot -->
+        <div class="activity-table-section" style="margin-top: 24px;">
+          <div class="layout-block-header">
+            <h2 class="subsection-title"><mat-icon>sensors</mat-icon> Últimas lecturas del sensor ({{ iotReadings().length }})</h2>
+          </div>
+          <div class="table-card">
+            <table class="wms-table native-table compact-table">
+              <thead>
+                <tr>
+                  <th>Fecha y Hora</th>
+                  <th>Ubicación</th>
+                  <th>Sensor (MAC)</th>
+                  <th>Temperatura</th>
+                  <th>Humedad</th>
+                  <th>Movimiento / Impacto</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (r of iotReadings(); track r.id) {
+                  <tr class="table-row">
+                    <td><code class="mono">{{ r.created_at | date:'dd/MM/yyyy HH:mm:ss' }}</code></td>
+                    <td>
+                      @if (r.location_code) {
+                        <code class="mono">{{ r.location_code }}</code>
+                        <span class="text-muted"> · {{ r.location_name }}</span>
+                      } @else {
+                        <span class="text-muted">Sin ubicación</span>
+                      }
+                    </td>
+                    <td><code class="mono">{{ r.mac_address }}</code></td>
+                    <td>
+                      <strong [class.critical-text]="(r.temperature ?? 0) > 25">
+                        {{ r.temperature !== null ? (r.temperature | number:'1.1-1') + '°C' : '—' }}
+                      </strong>
+                    </td>
+                    <td>
+                      <strong [class.critical-text]="(r.humidity ?? 0) > 75">
+                        {{ r.humidity !== null ? (r.humidity | number:'1.0-1') + '%' : '—' }}
+                      </strong>
+                    </td>
+                    <td>
+                      <span class="status-chip" [ngClass]="r.motion_detected ? 'chip-danger' : 'chip-success'">
+                        {{ r.motion_detected ? 'ALERTA' : 'Normal' }}
+                      </span>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+            @if (iotReadings().length === 0 && !iotLoading()) {
+              <div class="empty-state"><mat-icon>sensors_off</mat-icon><p>Aún no hay lecturas recibidas desde el servicio IoT</p></div>
+            }
           </div>
         </div>
       </section>

@@ -11,4 +11,5 @@ export const environment = {
   production: false,
   apiUrl: `http://${getHost()}:8001`,
   botApiUrl: `http://${getHost()}:8000`,
+  iotApiUrl: 'https://smartwms-iot-523602689123.southamerica-west1.run.app',
 };

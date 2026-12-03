@@ -135,6 +135,7 @@ export const environment = {
   production: true,
   apiUrl: '$BackendUrl',
   botApiUrl: '$BackendUrl',
+  iotApiUrl: 'https://smartwms-iot-523602689123.southamerica-west1.run.app',
 };
 "@ | Set-Content -Path $EnvProdPath -Encoding UTF8
 

@@ -58,10 +58,11 @@ import { WorkOrdersService, WorkOrder, WorkOrderItemIn, WorkOrderUpdate, Operari
 import {
   LayoutService, LayoutLocation, LayoutZone, PutawayMovement, LocationItemDetail
 } from '../../core/services/layout.service';
+import { IotService, IotTelemetryReading } from '../../core/services/iot.service';
 import { generateCode128SvgDataUri } from '../../core/utils/barcode.util';
 import { ChatbotComponent } from '../../shared/chatbot/chatbot.component';
-import { Subscription, interval, forkJoin } from 'rxjs';
-import { switchMap, startWith } from 'rxjs/operators';
+import { Subscription, interval, forkJoin, of } from 'rxjs';
+import { switchMap, startWith, catchError } from 'rxjs/operators';
 
 type OrderStatusOption = OrderStatus;
 
@@ -535,13 +536,28 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   moveQty = signal(1);
   savingMove = signal(false);
 
-  // ── IoT simulado ───────────────────────────────────────────────────────────
-  iotData = signal({
-    temperature: 18.4,
-    humidity: 62,
+  // ── Telemetría IoT en tiempo real (Cloud Run smartwms-iot) ────────────────
+  iotData = signal<{
+    temperature: number;
+    humidity: number;
+    impactAlert: boolean;
+    lastUpdate: Date | null;
+    macAddress: string;
+    locationCode: string;
+    locationName: string;
+  }>({
+    temperature: 0,
+    humidity: 0,
     impactAlert: false,
-    lastUpdate: new Date(),
+    lastUpdate: null,
+    macAddress: '',
+    locationCode: '',
+    locationName: '',
   });
+  iotReadings = signal<IotTelemetryReading[]>([]);
+  iotLoading = signal(false);
+  iotConnected = signal(false);
+  iotError = signal('');
 
   // ── Métricas BI ────────────────────────────────────────────────────────────
   leadTimeAvg = signal(2.3);
@@ -551,6 +567,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   private usersPollSub?: Subscription;
   private activityPollSub?: Subscription;
   private layoutPollSub?: Subscription;
+  private iotPollSub?: Subscription;
 
   constructor(
     private authService: AuthService,
@@ -560,6 +577,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     private activityService: ActivityService,
     private workOrdersService: WorkOrdersService,
     private layoutService: LayoutService,
+    private iotService: IotService,
     private snackBar: MatSnackBar,
   ) {}
 
@@ -575,7 +593,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     this.loadReceptions();
     this.loadOperarios();
     this.loadLayout();
-    this.startIoTSimulation();
+    this.startIoTPolling();
 
     // Poll órdenes webhook cada 30 s
     this.pollSub = interval(30000).pipe(
@@ -628,6 +646,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     this.usersPollSub?.unsubscribe();
     this.activityPollSub?.unsubscribe();
     this.layoutPollSub?.unsubscribe();
+    this.iotPollSub?.unsubscribe();
   }
 
   // ── Órdenes webhook ────────────────────────────────────────────────────────
@@ -2605,15 +2624,61 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     });
   }
 
-  private startIoTSimulation(): void {
-    setInterval(() => {
-      this.iotData.update(d => ({
-        temperature: +(d.temperature + (Math.random() - 0.5) * 0.3).toFixed(1),
-        humidity: Math.min(100, Math.max(30, d.humidity + Math.round((Math.random() - 0.5) * 2))),
-        impactAlert: Math.random() < 0.05,
-        lastUpdate: new Date(),
-      }));
-    }, 5000);
+  private applyIoTReadings(readings: IotTelemetryReading[]): void {
+    this.iotReadings.set(readings);
+    this.iotConnected.set(true);
+    this.iotError.set('');
+    const latest = readings[0];
+    if (latest) {
+      this.iotData.set({
+        temperature: latest.temperature !== null && latest.temperature !== undefined ? +Number(latest.temperature).toFixed(1) : 0,
+        humidity: latest.humidity !== null && latest.humidity !== undefined ? Math.round(Number(latest.humidity)) : 0,
+        impactAlert: !!latest.motion_detected,
+        lastUpdate: latest.created_at ? new Date(latest.created_at) : new Date(),
+        macAddress: latest.mac_address || '',
+        locationCode: latest.location_code || '',
+        locationName: latest.location_name || '',
+      });
+    }
+  }
+
+  loadIoTTelemetry(): void {
+    this.iotLoading.set(true);
+    this.iotService.getLatest(20).subscribe({
+      next: readings => {
+        this.applyIoTReadings(readings);
+        this.iotLoading.set(false);
+      },
+      error: () => {
+        this.iotConnected.set(false);
+        this.iotError.set('No se pudo conectar con el servicio de Telemetría IoT.');
+        this.iotLoading.set(false);
+      },
+    });
+  }
+
+  private startIoTPolling(): void {
+    this.iotLoading.set(true);
+    this.iotPollSub = interval(10000).pipe(
+      startWith(0),
+      switchMap(() =>
+        this.iotService.getLatest(20).pipe(
+          catchError(() => {
+            this.iotConnected.set(false);
+            this.iotError.set('No se pudo conectar con el servicio de Telemetría IoT.');
+            this.iotLoading.set(false);
+            return of(null);
+          })
+        )
+      )
+    ).subscribe({
+      next: readings => {
+        this.iotLoading.set(false);
+        if (readings) {
+          this.applyIoTReadings(readings);
+        }
+      },
+    });
   }
 
   logout(): void { this.authService.logout(); }
