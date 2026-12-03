@@ -62,7 +62,7 @@ import { IotService, IotTelemetryReading } from '../../core/services/iot.service
 import { generateCode128SvgDataUri } from '../../core/utils/barcode.util';
 import { ChatbotComponent } from '../../shared/chatbot/chatbot.component';
 import { Subscription, interval, forkJoin, of } from 'rxjs';
-import { switchMap, startWith, catchError } from 'rxjs/operators';
+import { switchMap, exhaustMap, startWith, catchError, filter } from 'rxjs/operators';
 
 type OrderStatusOption = OrderStatus;
 
@@ -621,10 +621,16 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     return this.biTempAlerts().filter(a => a.id !== activeId).length;
   });
 
+  readonly AUTO_REFRESH_MS = 1000;
+
   private pollSub?: Subscription;
   private woPollSub?: Subscription;
+  private inventoryPollSub?: Subscription;
+  private receptionsPollSub?: Subscription;
+  private operariosPollSub?: Subscription;
   private usersPollSub?: Subscription;
   private activityPollSub?: Subscription;
+  private auditPollSub?: Subscription;
   private layoutPollSub?: Subscription;
   private iotPollSub?: Subscription;
 
@@ -638,7 +644,17 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     private layoutService: LayoutService,
     private iotService: IotService,
     private snackBar: MatSnackBar,
-  ) {}
+  ) { }
+
+  private isPageVisible(): boolean {
+    return typeof document === 'undefined' || !document.hidden;
+  }
+
+  private setSignalIfChanged<T>(target: { (): T; set(val: T): void }, nextValue: T): void {
+    if (JSON.stringify(target()) !== JSON.stringify(nextValue)) {
+      target.set(nextValue);
+    }
+  }
 
   ngOnInit(): void {
     this.userEmail.set(this.authService.getEmail() ?? '');
@@ -654,31 +670,101 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     this.loadLayout();
     this.startIoTPolling();
 
-    // Poll órdenes webhook cada 30 s
-    this.pollSub = interval(30000).pipe(
-      startWith(0),
-      switchMap(() => this.ordersService.getOrders(this.selectedStatus() || undefined))
-    ).subscribe({ next: orders => this.orders.set(orders) });
+    const tick$ = interval(this.AUTO_REFRESH_MS).pipe(
+      filter(() => this.isPageVisible())
+    );
 
-    // Poll pedidos de bodega cada 15 s (actualización automática para el supervisor)
-    this.woPollSub = interval(15000).pipe(
-      startWith(0),
-      switchMap(() => this.workOrdersService.getWorkOrders(this.woStatusFilter() || undefined))
-    ).subscribe({ next: wos => this.workOrders.set(wos) });
+    // Tab 0 (Órdenes): actualización automática cada 1 s
+    this.pollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.ordersService.getOrders(this.selectedStatus() || undefined).pipe(
+          catchError(() => of(null))
+        )
+      )
+    ).subscribe({
+      next: orders => {
+        if (orders) this.setSignalIfChanged(this.orders, orders);
+      },
+    });
 
-    // Poll usuarios conectados cada 10 s para reflejar conexiones/desconexiones sin recargar
-    this.usersPollSub = interval(10000).pipe(
-      switchMap(() => this.usersService.getUsers())
-    ).subscribe({ next: users => this.users.set(users) });
+    // Tab 6 (Pedidos de Bodega): actualización automática cada 1 s
+    this.woPollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.workOrdersService.getWorkOrders(this.woStatusFilter() || undefined).pipe(
+          catchError(() => of(null))
+        )
+      )
+    ).subscribe({
+      next: wos => {
+        if (wos) this.setSignalIfChanged(this.workOrders, wos);
+      },
+    });
 
-    // Poll métricas de actividad cada 15 s
-    this.activityPollSub = interval(15000).pipe(
-      switchMap(() => this.activityService.getOverview(this.activityPeriod()))
+    // Operarios asignables (usados en Pedidos): actualización automática cada 1 s
+    this.operariosPollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.workOrdersService.getOperarios().pipe(
+          catchError(() => of(null))
+        )
+      )
+    ).subscribe({
+      next: ops => {
+        if (ops) this.setSignalIfChanged(this.operarios, ops);
+      },
+    });
+
+    // Tab 1 (Inventario) y métricas de stock en Tab 4 (BI): actualización automática cada 1 s
+    this.inventoryPollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.inventoryService.getProducts().pipe(
+          catchError(() => of(null))
+        )
+      )
+    ).subscribe({
+      next: products => {
+        if (products) this.setSignalIfChanged(this.products, products);
+      },
+    });
+
+    // Tab 7 (Recepciones): actualización automática cada 1 s
+    this.receptionsPollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.inventoryService.getReceptions().pipe(
+          catchError(() => of(null))
+        )
+      )
+    ).subscribe({
+      next: recs => {
+        if (recs) this.setSignalIfChanged(this.receptions, recs);
+      },
+    });
+
+    // Tab 2 (Usuarios) y BI: actualización automática cada 1 s
+    this.usersPollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.usersService.getUsers().pipe(
+          catchError(() => of(null))
+        )
+      )
+    ).subscribe({
+      next: users => {
+        if (users) this.setSignalIfChanged(this.users, users);
+      },
+    });
+
+    // Tab 2 (Métricas de Actividad / Auditoría) y Tab 4 (BI): actualización automática cada 1 s
+    this.activityPollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.activityService.getOverview(this.activityPeriod()).pipe(
+          catchError(() => of(null))
+        )
+      )
     ).subscribe({
       next: overview => {
-        this.activityOverview.set(overview);
+        if (!overview) return;
+        this.setSignalIfChanged(this.activityOverview, overview);
         if (this.auditActionFilter() === 'all' && !this.auditSearch().trim()) {
-          this.auditLogs.set(overview.recent_audit_logs ?? []);
+          this.setSignalIfChanged(this.auditLogs, overview.recent_audit_logs ?? []);
         }
         const selId = this.selectedActivityUserId();
         if (selId !== null && this.activeTab() === 2) {
@@ -687,14 +773,36 @@ export class SupervisorComponent implements OnInit, OnDestroy {
       },
     });
 
-    // Poll layout cada 15 s para reflejar movimientos Putaway de la APK en tiempo real
-    this.layoutPollSub = interval(15000).pipe(
-      switchMap(() => this.layoutService.getLayout())
+    // Tab 2 (Auditoría filtrada): actualización automática cada 1 s cuando hay filtros activos
+    this.auditPollSub = tick$.pipe(
+      filter(() => this.activeTab() === 2 && (this.auditActionFilter() !== 'all' || !!this.auditSearch().trim())),
+      exhaustMap(() =>
+        this.activityService.getAuditLogs({
+          period: this.activityPeriod(),
+          actionType: this.auditActionFilter(),
+          search: this.auditSearch(),
+          limit: 150,
+        }).pipe(catchError(() => of(null)))
+      )
+    ).subscribe({
+      next: rows => {
+        if (rows) this.setSignalIfChanged(this.auditLogs, rows);
+      },
+    });
+
+    // Tab 3 (Layout): actualización automática cada 1 s para reflejar movimientos Putaway en tiempo real
+    this.layoutPollSub = tick$.pipe(
+      exhaustMap(() =>
+        this.layoutService.getLayout().pipe(
+          catchError(() => of(null))
+        )
+      )
     ).subscribe({
       next: data => {
-        this.layoutTables.set(data.tables);
-        this.layoutZones.set(data.zones);
-        this.layoutMovements.set(data.movements);
+        if (!data) return;
+        this.setSignalIfChanged(this.layoutTables, data.tables);
+        this.setSignalIfChanged(this.layoutZones, data.zones);
+        this.setSignalIfChanged(this.layoutMovements, data.movements);
       },
     });
   }
@@ -702,8 +810,12 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.pollSub?.unsubscribe();
     this.woPollSub?.unsubscribe();
+    this.inventoryPollSub?.unsubscribe();
+    this.receptionsPollSub?.unsubscribe();
+    this.operariosPollSub?.unsubscribe();
     this.usersPollSub?.unsubscribe();
     this.activityPollSub?.unsubscribe();
+    this.auditPollSub?.unsubscribe();
     this.layoutPollSub?.unsubscribe();
     this.iotPollSub?.unsubscribe();
   }
@@ -1546,7 +1658,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   private refreshSelectedUserDetailSilent(userId: number): void {
     this.activityService.getUserDetail(userId, this.selectedUserDetailPeriod(), 50).subscribe({
-      next: detail => this.selectedUserDetail.set(detail),
+      next: detail => this.setSignalIfChanged(this.selectedUserDetail, detail),
     });
   }
 
@@ -1901,7 +2013,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     const op = this.operarios().find(o => o.email === email);
     const op_id = op ? op.id : null;
     const op_email = op ? op.email : null;
-    
+
     this.workOrdersService.assignWorkOrder(wo.id, op_id, op_email).subscribe({
       next: updated => {
         this.workOrders.update(wos => wos.map(w => w.id === updated.id ? updated : w));
@@ -2770,7 +2882,7 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   private applyIoTReadings(readings: IotTelemetryReading[]): void {
     this.iotInitialized.set(true);
-    this.iotReadings.set(readings);
+    this.setSignalIfChanged(this.iotReadings, readings);
     this.iotConnected.set(true);
     this.iotError.set('');
     this.syncBiTempAlerts(readings);
@@ -2807,10 +2919,10 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     // Mantener visible una detección de movimiento si ocurrió en la lectura actual o hace ≤ 15 segundos
     const recentMotionReading = !isStale
       ? readings.find(r => {
-          if (!this.isMotionFlagTrue(r.motion_detected)) return false;
-          const ts = this.parseIotTimestampMs(r.created_at);
-          return r.id === latest.id || (!isNaN(ts) && nowMs - ts <= 15000);
-        })
+        if (!this.isMotionFlagTrue(r.motion_detected)) return false;
+        const ts = this.parseIotTimestampMs(r.created_at);
+        return r.id === latest.id || (!isNaN(ts) && nowMs - ts <= 15000);
+      })
       : undefined;
     const motionAlert = !!recentMotionReading;
     const locLabel = latest.location_name || latest.location_code || 'bodega';
@@ -2886,9 +2998,10 @@ export class SupervisorComponent implements OnInit, OnDestroy {
 
   private startIoTPolling(): void {
     this.iotLoading.set(true);
-    this.iotPollSub = interval(3000).pipe(
+    this.iotPollSub = interval(this.AUTO_REFRESH_MS).pipe(
       startWith(0),
-      switchMap(() =>
+      filter(() => this.isPageVisible()),
+      exhaustMap(() =>
         this.iotService.getLatest(50).pipe(
           catchError(() => {
             this.iotInitialized.set(true);

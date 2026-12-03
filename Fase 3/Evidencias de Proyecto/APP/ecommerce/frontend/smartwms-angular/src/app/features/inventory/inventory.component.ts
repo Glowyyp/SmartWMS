@@ -1,10 +1,12 @@
 // features/inventory/inventory.component.ts
 // Vista del inventario de productos con tabla filtrable y estado de stock
 
-import { Component, OnInit, signal, computed } from '@angular/core';
+import { Component, OnInit, OnDestroy, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { FormsModule } from '@angular/forms';
+import { Subscription, interval, of } from 'rxjs';
+import { exhaustMap, catchError, filter } from 'rxjs/operators';
 
 // Angular Material
 import { MatCardModule } from '@angular/material/card';
@@ -54,7 +56,8 @@ import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
   templateUrl: './inventory.component.html',
   styleUrls: ['./inventory.component.scss'],
 })
-export class InventoryComponent implements OnInit {
+export class InventoryComponent implements OnInit, OnDestroy {
+  private pollSub?: Subscription;
   displayedColumns = ['sku', 'product_name', 'stock_quantity', 'available_qty', 'reserved_qty', 'pending_quantity', 'dimensions', 'status', 'actions'];
   readonly deductionReasons = STOCK_DEDUCTION_REASONS;
 
@@ -118,6 +121,22 @@ export class InventoryComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadProducts();
+    this.pollSub = interval(1000).pipe(
+      filter(() => typeof document === 'undefined' || !document.hidden),
+      exhaustMap(() =>
+        this.inventoryService.getProducts().pipe(catchError(() => of(null)))
+      )
+    ).subscribe({
+      next: (data) => {
+        if (data && JSON.stringify(this.allProducts()) !== JSON.stringify(data)) {
+          this.allProducts.set(data);
+        }
+      },
+    });
+  }
+
+  ngOnDestroy(): void {
+    this.pollSub?.unsubscribe();
   }
 
   loadProducts(): void {

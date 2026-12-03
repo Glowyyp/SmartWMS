@@ -14,8 +14,8 @@ import { AuthService } from '../../core/services/auth.service';
 import { ChatbotComponent } from '../../shared/chatbot/chatbot.component';
 import { WorkOrdersService, WorkOrder } from '../../core/services/work-orders.service';
 import { InventoryService, ProductInventory } from '../../core/services/inventory.service';
-import { Subscription, interval, forkJoin } from 'rxjs';
-import { startWith, switchMap } from 'rxjs/operators';
+import { Subscription, interval, forkJoin, of } from 'rxjs';
+import { exhaustMap, startWith, catchError, filter } from 'rxjs/operators';
 
 type Task = 'dispatch' | 'putaway';
 
@@ -64,6 +64,7 @@ export class OperarioComponent implements OnInit, OnDestroy {
   validLocations = ['A-01-A','A-01-B','A-02-A','A-03-B','B-01-A','B-02-C','C-01-A','C-02-B','C-03-B','D-01-A'];
 
   private pollSub?: Subscription;
+  private inventoryPollSub?: Subscription;
   private currentUserEmail = '';
 
   constructor(
@@ -73,27 +74,54 @@ export class OperarioComponent implements OnInit, OnDestroy {
     private snackBar: MatSnackBar,
   ) {}
 
+  private isPageVisible(): boolean {
+    return typeof document === 'undefined' || !document.hidden;
+  }
+
   ngOnInit(): void {
     this.currentUserEmail = this.authService.getEmail() ?? '';
 
-    // Cargar inventario para tener las ubicaciones disponibles
-    this.inventoryService.getProducts().subscribe({
+    // Poll inventario cada 1s para mantener ubicaciones actualizadas
+    this.inventoryPollSub = interval(1000).pipe(
+      startWith(0),
+      filter(() => this.isPageVisible()),
+      exhaustMap(() =>
+        this.inventoryService.getProducts().pipe(catchError(() => of(null)))
+      )
+    ).subscribe({
       next: products => {
+        if (!products) return;
         const map: Record<string, ProductInventory> = {};
         products.forEach(p => map[p.sku] = p);
-        this.inventoryMap.set(map);
+        if (JSON.stringify(this.inventoryMap()) !== JSON.stringify(map)) {
+          this.inventoryMap.set(map);
+        }
       },
     });
 
-    // Poll pedidos pendientes asignados a ESTE operario cada 15s
+    // Poll pedidos pendientes asignados a ESTE operario cada 1s
     // Se usa assigned_to=email para filtrar solo los pedidos de este operario
-    this.pollSub = interval(15000).pipe(
+    this.loadingOrders.set(true);
+    this.pollSub = interval(1000).pipe(
       startWith(0),
-      switchMap(() => this.workOrdersService.getWorkOrders('pending,in_preparation,in_progress', this.currentUserEmail))
+      filter(() => this.isPageVisible()),
+      exhaustMap(() =>
+        this.workOrdersService.getWorkOrders('pending,in_preparation,in_progress', this.currentUserEmail).pipe(
+          catchError(() => {
+            this.ordersError.set('Error al cargar pedidos.');
+            this.loadingOrders.set(false);
+            return of(null);
+          })
+        )
+      )
     ).subscribe({
       next: orders => {
-        this.pendingOrders.set(orders);
+        if (!orders) return;
+        this.ordersError.set('');
         this.loadingOrders.set(false);
+        if (JSON.stringify(this.pendingOrders()) !== JSON.stringify(orders)) {
+          this.pendingOrders.set(orders);
+        }
         // Si el pedido seleccionado ya fue despachado/cancelado, deseleccionar
         const sel = this.selectedOrder();
         if (sel) {
@@ -101,13 +129,12 @@ export class OperarioComponent implements OnInit, OnDestroy {
           if (!updated) this.selectedOrder.set(null);
         }
       },
-      error: () => { this.ordersError.set('Error al cargar pedidos.'); this.loadingOrders.set(false); },
     });
-    this.loadingOrders.set(true);
   }
 
   ngOnDestroy(): void {
     this.pollSub?.unsubscribe();
+    this.inventoryPollSub?.unsubscribe();
   }
 
   // ── LOCALIZACIÓN DE SKU ───────────────────────────────────────────────────
