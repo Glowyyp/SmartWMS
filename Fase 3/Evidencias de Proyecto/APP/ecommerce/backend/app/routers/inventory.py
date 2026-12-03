@@ -536,14 +536,14 @@ def list_stock_adjustments(
 @router.delete(
     "/{product_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Eliminar producto del inventario",
+    summary="Eliminar producto del inventario (Supervisor/Admin)",
 )
 def delete_product(
     product_id: int,
     db: Session = Depends(get_db),
-    current_user: object = Depends(require_admin),
+    current_user: object = Depends(require_supervisor_or_admin),
 ):
-    """Elimina un producto permanentemente. Requiere rol admin."""
+    """Elimina un producto permanentemente. Requiere rol supervisor o admin."""
     product = db.query(ProductInventory).filter(
         ProductInventory.id == product_id
     ).first()
@@ -553,9 +553,36 @@ def delete_product(
             detail=f"Producto con id={product_id} no encontrado",
         )
 
+    # Evitar eliminar un SKU que tenga unidades reservadas en pedidos activos
+    reserved_qty = db.execute(
+        select(func.coalesce(func.sum(WorkOrderItem.quantity), 0))
+        .join(WorkOrder, WorkOrder.id == WorkOrderItem.work_order_id)
+        .where(
+            WorkOrderItem.sku == product.sku,
+            WorkOrder.status.in_(ACTIVE_RESERVED_STATUSES),
+        )
+    ).scalar_one()
+    if int(reserved_qty or 0) > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"No se puede eliminar {product.sku} porque tiene {int(reserved_qty)} unidad(es) "
+                f"reservada(s) en pedidos activos. Cancela o despacha esos pedidos primero."
+            ),
+        )
+
     sku_snap = product.sku
     name_snap = product.product_name
     stock_snap = product.stock_quantity
+
+    # Limpiar stock por ubicación y desvincular ajustes históricos antes de borrar el producto
+    db.query(ProductLocationStock).filter(ProductLocationStock.product_id == product.id).delete(
+        synchronize_session=False
+    )
+    db.query(InventoryStockAdjustment).filter(InventoryStockAdjustment.product_id == product.id).update(
+        {InventoryStockAdjustment.product_id: None}, synchronize_session=False
+    )
+
     db.delete(product)
     record_audit_log(
         db,
@@ -573,7 +600,7 @@ def delete_product(
         metadata={"sku": sku_snap, "stock_at_deletion": stock_snap},
     )
     db.commit()
-    logger.info("🗑️  Producto eliminado: id=%d SKU=%s", product_id, sku_snap)
+    logger.info("🗑️  Producto eliminado: id=%d SKU=%s por %s", product_id, sku_snap, getattr(current_user, "email", "—"))
 
 
 # ─── PENDING RECEPTIONS ───────────────────────────────────────────────────────

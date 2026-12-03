@@ -494,6 +494,19 @@ def run_tests():
             assert "Arroz" in r_csv_single.content.decode("utf-8-sig")
             print("  [OK] 6. Exportación BI Excel (.xlsx) y CSV (UTF-8 BOM / ZIP) exclusiva Supervisor verificada.")
 
+            # ── 6. ELIMINACIÓN DE PRODUCTOS POR SUPERVISOR (y bloqueo HTTP 403 a Operario) ──
+            r_tmp = client.post(
+                "/api/v1/inventory",
+                json={"sku": "SKU-V2-DEL", "product_name": "Producto Temporal", "stock_quantity": 3, "unit_price": 5.0, "reorder_point": 1},
+                headers=sup_h,
+            )
+            assert r_tmp.status_code == 201, r_tmp.text
+            tmp_id = r_tmp.json()["id"]
+            assert client.delete(f"/api/v1/inventory/{tmp_id}", headers=op1_h).status_code == 403
+            r_del_sup = client.delete(f"/api/v1/inventory/{tmp_id}", headers=sup_h)
+            assert r_del_sup.status_code == 204, f"Supervisor debe poder eliminar productos: {r_del_sup.text}"
+            print("  [OK] 7. Eliminación de productos permitida para Supervisor (HTTP 204) y bloqueada para Operario (HTTP 403).")
+
         print("\n✅ TODAS LAS PRUEBAS V2 PASARON EXITOSAMENTE (6/6).\n")
     finally:
         _cleanup()

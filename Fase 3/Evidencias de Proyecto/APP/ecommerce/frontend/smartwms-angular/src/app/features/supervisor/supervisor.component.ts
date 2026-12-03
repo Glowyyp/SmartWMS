@@ -1258,8 +1258,16 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   deleteProduct(id: number, sku: string): void {
     if (!confirm(`¿Eliminar el producto ${sku}? Esta acción no se puede deshacer.`)) return;
     this.inventoryService.deleteProduct(id).subscribe({
-      next: () => { this.products.update(list => list.filter(p => p.id !== id)); this.snackBar.open(`Producto ${sku} eliminado`, '', { duration: 3000 }); },
-      error: () => this.snackBar.open('Error al eliminar. Solo el admin puede eliminar.', 'Cerrar', { duration: 4000 }),
+      next: () => {
+        this.products.update(list => list.filter(p => p.id !== id));
+        this.snackBar.open(`✅ Producto ${sku} eliminado`, 'OK', { duration: 3000 });
+        this.loadLayout();
+        this.loadAuditLogs();
+      },
+      error: err => {
+        const msg = err?.error?.detail ?? 'Error al eliminar el producto.';
+        this.snackBar.open(`❌ ${msg}`, 'Cerrar', { duration: 5000 });
+      },
     });
   }
 
