@@ -126,9 +126,11 @@ class HomeFragment : Fragment() {
             findNavController().navigate(R.id.chatFragment)
         }
 
-        // Órdenes (ORD-XXXX)
+        // Órdenes (ORD-XXXX) — exclusivo Supervisor/Admin (oculto para Operario)
         binding.btnQuickOrders.setOnClickListener {
-            findNavController().navigate(R.id.ordersFragment)
+            if (orderVm.isSupervisorOrAdmin()) {
+                findNavController().navigate(R.id.ordersFragment)
+            }
         }
 
         // Botón "Continuar Picking" o "Cerrar pedido" en la tarjeta de orden activa
@@ -144,6 +146,10 @@ class HomeFragment : Fragment() {
     // ── OBSERVADORES ─────────────────────────────────────────────────────────
 
     private fun observeViewModel() {
+        orderVm.userRole.observe(viewLifecycleOwner) {
+            refreshHeaderUserInfo()
+        }
+
         // Actualizar nombre cuando el ViewModel tenga el email cargado
         orderVm.workOrders.observe(viewLifecycleOwner) {
             refreshHeaderUserInfo()
@@ -174,6 +180,8 @@ class HomeFragment : Fragment() {
         binding.tvUserName.text = name
         binding.tvAvatar.text = getInitials(name)
         binding.tvRoleLabel.text = formatRole(orderVm.currentUserRole)
+        binding.btnQuickOrders.visibility =
+            if (orderVm.isSupervisorOrAdmin()) View.VISIBLE else View.GONE
     }
 
     // ── ORDEN ACTIVA ──────────────────────────────────────────────────────────

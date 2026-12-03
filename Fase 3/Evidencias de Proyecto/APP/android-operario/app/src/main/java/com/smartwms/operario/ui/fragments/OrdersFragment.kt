@@ -61,6 +61,13 @@ class OrdersFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
+        // Bloqueo estricto: un operario no puede consultar ni gestionar órdenes
+        if (!orderVm.isSupervisorOrAdmin()) {
+            Toast.makeText(requireContext(), "Acceso restringido a Supervisores.", Toast.LENGTH_SHORT).show()
+            findNavController().popBackStack()
+            return
+        }
+
         pendingHighlightCode = arguments?.getString("highlightOrderCode")
 
         binding.btnBackOrders.setOnClickListener {

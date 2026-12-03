@@ -58,6 +58,13 @@ class CreateWorkOrderFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
+        // Bloqueo estricto: un operario no puede crear pedidos ni órdenes
+        if (!orderVm.isSupervisorOrAdmin()) {
+            Toast.makeText(requireContext(), "Acceso restringido a Supervisores.", Toast.LENGTH_SHORT).show()
+            findNavController().popBackStack()
+            return
+        }
+
         binding.btnBackCreateWo.setOnClickListener {
             if (!findNavController().popBackStack()) {
                 findNavController().navigateUp()

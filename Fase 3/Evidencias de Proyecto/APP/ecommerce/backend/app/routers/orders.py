@@ -279,7 +279,7 @@ def _serialize_orders_with_names(orders: List[Order], db: Session) -> List[Order
 @router.get(
     "",
     response_model=List[OrderOut],
-    summary="Listar órdenes con filtro opcional por estado y búsqueda",
+    summary="Listar órdenes con filtro opcional por estado y búsqueda (Supervisor/Admin)",
 )
 def list_orders(
     status: Optional[str] = Query(
@@ -289,7 +289,7 @@ def list_orders(
     q: Optional[str] = Query(default=None, description="Buscar por código ORD-XXXX o cliente"),
     limit: int = Query(default=100, le=300, description="Máximo de registros a retornar"),
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_supervisor_or_admin),
 ):
     query = db.query(Order)
     if status:
@@ -698,12 +698,12 @@ def reopen_order(
 @router.get(
     "/{order_id}",
     response_model=OrderOut,
-    summary="Detalle de una orden con pedidos vinculados e historial",
+    summary="Detalle de una orden con pedidos vinculados e historial (Supervisor/Admin)",
 )
 def get_order(
     order_id: int,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_supervisor_or_admin),
 ):
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:

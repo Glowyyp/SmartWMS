@@ -50,11 +50,18 @@ class OrderDetailFragment : Fragment() {
 
                 val srcCode = order.sourceOrderCode
                 if (!srcCode.isNullOrBlank()) {
-                    binding.tvDetailSourceOrder.text = "$srcCode ↗"
-                    binding.tvDetailSourceOrder.setTextColor(0xFF7DD3FC.toInt())
-                    binding.tvDetailSourceOrder.setOnClickListener {
-                        val bundle = Bundle().apply { putString("highlightOrderCode", srcCode) }
-                        findNavController().navigate(R.id.ordersFragment, bundle)
+                    if (orderVm.isSupervisorOrAdmin()) {
+                        binding.tvDetailSourceOrder.text = "$srcCode ↗"
+                        binding.tvDetailSourceOrder.setTextColor(0xFF7DD3FC.toInt())
+                        binding.tvDetailSourceOrder.setOnClickListener {
+                            val bundle = Bundle().apply { putString("highlightOrderCode", srcCode) }
+                            findNavController().navigate(R.id.ordersFragment, bundle)
+                        }
+                    } else {
+                        // Operario solo ve la referencia del código, sin acceso al módulo de órdenes
+                        binding.tvDetailSourceOrder.text = srcCode
+                        binding.tvDetailSourceOrder.setTextColor(0xFF94A3B8.toInt())
+                        binding.tvDetailSourceOrder.setOnClickListener(null)
                     }
                 } else {
                     binding.tvDetailSourceOrder.text = "Histórico"

@@ -81,6 +81,12 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     var currentUserRole: String = ""
         private set
 
+    private val _userRole = MutableLiveData<String>("")
+    val userRole: LiveData<String> = _userRole
+
+    fun isSupervisorOrAdmin(): Boolean =
+        currentUserRole.lowercase() in setOf("supervisor", "admin")
+
     // ── Estado: MFA del usuario logueado ──────────────────────────────────────
     private val _mfaStatus = MutableLiveData<MfaStatusResponse?>(null)
     val mfaStatus: LiveData<MfaStatusResponse?> = _mfaStatus
@@ -95,7 +101,6 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         loadUserInfo()
         loadInventory()
         loadWarehouseLocations()
-        loadOrders()
         loadPendingOrders()
         loadAllOrders()
         loadMfaStatus()
@@ -120,6 +125,11 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             currentUserEmail = tokenStore.getEmail() ?: ""
             currentUserRole  = tokenStore.getRole()  ?: "operario"
+            _userRole.postValue(currentUserRole)
+            // Solo supervisores y administradores consultan órdenes entrantes
+            if (isSupervisorOrAdmin()) {
+                loadOrders()
+            }
         }
     }
 
@@ -194,6 +204,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun loadOrders(status: String? = null, query: String? = null) {
         viewModelScope.launch {
             try {
+                val role = (tokenStore.getRole() ?: "operario").lowercase()
+                if (role !in setOf("supervisor", "admin")) return@launch
                 val token = tokenStore.bearerToken()
                 if (token == "Bearer ") return@launch
                 val resp = api.getOrders(token, status = status, limit = 100, query = query)
@@ -208,6 +220,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun loadOperarios() {
         viewModelScope.launch {
             try {
+                val role = (tokenStore.getRole() ?: "operario").lowercase()
+                if (role !in setOf("supervisor", "admin")) return@launch
                 val token = tokenStore.bearerToken()
                 if (token == "Bearer ") return@launch
                 val resp = api.getOperarios(token)

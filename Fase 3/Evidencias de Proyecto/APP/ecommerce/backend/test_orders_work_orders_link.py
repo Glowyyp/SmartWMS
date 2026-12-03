@@ -291,7 +291,36 @@ def run_tests():
             headers=sup_h,
         )
         assert r_bad_ord.status_code == 404, f"Esperaba 404 orden inexistente, obtuvo {r_bad_ord.status_code}"
-        print("  [OK] 4. Validación estricta en API: bloquea pedidos sin orden (422 exacto) o con orden inexistente (404).")
+        # 4c. Control de roles: Operario NO puede ver órdenes entrantes ni crear órdenes/pedidos (403)
+        assert client.get("/api/v1/orders", headers=op_h).status_code == 403
+        assert client.get(f"/api/v1/orders/{ord1['id']}", headers=op_h).status_code == 403
+        assert client.post(
+            "/api/v1/orders",
+            json={"customer_name": "Intento Operario", "items": [{"sku": "SKU-LINK-01", "quantity": 1}]},
+            headers=op_h,
+        ).status_code == 403
+        assert client.post(
+            "/api/v1/orders/prepare-work-order",
+            json={"order_ref": "ORD-0001", "existing_quantities": {}},
+            headers=op_h,
+        ).status_code == 403
+        assert client.post(
+            "/api/v1/work-orders",
+            json={"source_order_id": ord1["id"], "items": [{"sku": "SKU-LINK-01", "quantity": 1}]},
+            headers=op_h,
+        ).status_code == 403
+        assert client.patch(
+            f"/api/v1/orders/{ord1['id']}/status",
+            json={"status": "delayed", "reason": "Intento operario"},
+            headers=op_h,
+        ).status_code == 403
+        assert client.post(
+            f"/api/v1/orders/{ord1['id']}/reopen",
+            json={"reason": "Intento operario"},
+            headers=op_h,
+        ).status_code == 403
+
+        print("  [OK] 4. Validación estricta en API: bloquea pedidos sin orden (422), inexistente (404) y operario en órdenes (403).")
 
         # ── 5. FLUJO MULTI-PEDIDO Y SINCRONIZACIÓN AUTOMÁTICA DE ESTADOS ──
         # Precargar desde ORD-0001 (simula clic en ORD-0001 -> Pedidos)
