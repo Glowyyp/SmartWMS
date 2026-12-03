@@ -88,6 +88,16 @@ interface EditOrderLine {
   unit_price: number;
 }
 
+interface BiTempAlert {
+  id: number;
+  temperature: number;
+  humidity: number | null;
+  locationCode: string;
+  locationName: string;
+  macAddress: string;
+  timestamp: Date;
+}
+
 @Component({
   selector: 'app-supervisor',
   standalone: true,
@@ -537,17 +547,19 @@ export class SupervisorComponent implements OnInit, OnDestroy {
   savingMove = signal(false);
 
   // ── Telemetría IoT en tiempo real (Cloud Run smartwms-iot) ────────────────
+  readonly IOT_TEMP_ALERT_THRESHOLD = 30;
+  readonly IOT_STALE_SECONDS = 30;
   iotData = signal<{
-    temperature: number;
-    humidity: number;
+    temperature: number | null;
+    humidity: number | null;
     impactAlert: boolean;
     lastUpdate: Date | null;
     macAddress: string;
     locationCode: string;
     locationName: string;
   }>({
-    temperature: 0,
-    humidity: 0,
+    temperature: null,
+    humidity: null,
     impactAlert: false,
     lastUpdate: null,
     macAddress: '',
@@ -555,12 +567,59 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     locationName: '',
   });
   iotReadings = signal<IotTelemetryReading[]>([]);
+  recentIotReadings = computed(() => this.iotReadings().slice(0, 20));
   iotLoading = signal(false);
   iotConnected = signal(false);
+  iotInitialized = signal(false);
   iotError = signal('');
+  iotSecondsSinceLastReading = signal<number | null>(null);
+
+  iotSensorOffline = computed(() => {
+    if (!this.iotInitialized()) return false;
+    if (!this.iotConnected()) return true;
+    if (this.iotReadings().length === 0) return true;
+    const age = this.iotSecondsSinceLastReading();
+    return age !== null && age > this.IOT_STALE_SECONDS;
+  });
+  iotTempSensorMissing = computed(() =>
+    this.iotInitialized() && this.iotConnected() && !this.iotSensorOffline() && this.iotData().temperature === null
+  );
+  iotHumiditySensorMissing = computed(() =>
+    this.iotInitialized() && this.iotConnected() && !this.iotSensorOffline() && this.iotData().humidity === null
+  );
+  iotMissingHardwareAlert = computed(() =>
+    this.iotTempSensorMissing() || this.iotHumiditySensorMissing()
+  );
+  iotTempAlert = computed(() => {
+    const t = this.iotData().temperature;
+    return !this.iotSensorOffline() && t !== null && t >= this.IOT_TEMP_ALERT_THRESHOLD;
+  });
+  iotHasAnyAlert = computed(() =>
+    this.iotSensorOffline() ||
+    this.iotMissingHardwareAlert() ||
+    this.iotTempAlert() ||
+    this.iotData().impactAlert
+  );
+
+  private lastAlertedTempReadingId: number | null = null;
+  private lastAlertedMotionReadingId: number | null = null;
+  private lastAlertedMissingReadingId: number | null = null;
+  private offlineAlertSent = false;
 
   // ── Métricas BI ────────────────────────────────────────────────────────────
   leadTimeAvg = signal(2.3);
+  biTempAlerts = signal<BiTempAlert[]>([]);
+  private dismissedBiTempAlertIds = new Set<number>();
+  biTempAlertCount = computed(() => this.biTempAlerts().length);
+  biTempAlertMax = computed(() => {
+    const list = this.biTempAlerts();
+    return list.length ? Math.max(...list.map(a => a.temperature)) : null;
+  });
+  biLatestReadingId = computed(() => this.iotReadings()[0]?.id ?? null);
+  biClearableTempAlertsCount = computed(() => {
+    const activeId = this.iotTempAlert() ? this.biLatestReadingId() : null;
+    return this.biTempAlerts().filter(a => a.id !== activeId).length;
+  });
 
   private pollSub?: Subscription;
   private woPollSub?: Subscription;
@@ -2624,49 +2683,219 @@ export class SupervisorComponent implements OnInit, OnDestroy {
     });
   }
 
+  private isMotionFlagTrue(val: unknown): boolean {
+    return val === true || val === 1 || val === 'true' || val === '1';
+  }
+
+  private parseIotTimestampMs(raw: string | null | undefined): number {
+    if (!raw) return NaN;
+    const hasTz = /[zZ]$|[+-]\d{2}:\d{2}$/.test(raw);
+    return Date.parse(hasTz ? raw : `${raw}Z`);
+  }
+
+  getIotOfflineReason(): string {
+    if (!this.iotConnected()) {
+      return 'No hay conexión con el servicio de Telemetría IoT.';
+    }
+    if (this.iotReadings().length === 0) {
+      return 'No se detectan sensores activos ni lecturas registradas en el servicio IoT.';
+    }
+    const age = this.iotSecondsSinceLastReading();
+    const loc = this.iotData().locationName || this.iotData().locationCode || 'bodega';
+    const mac = this.iotData().macAddress ? ` (MAC: ${this.iotData().macAddress})` : '';
+    return `El sensor en ${loc}${mac} dejó de enviar datos hace ${this.formatDuration(age ?? 0)} (umbral: ${this.IOT_STALE_SECONDS}s). Verifica energía, WiFi o cableado.`;
+  }
+
+  private notifyIoTOfflineIfNeeded(reason: string): void {
+    if (this.offlineAlertSent) return;
+    this.offlineAlertSent = true;
+    this.snackBar.open(
+      `⚠️ ALERTA IoT: ${reason}`,
+      'Ver IoT',
+      { duration: 7000, panelClass: ['error-snack'] }
+    ).onAction().subscribe(() => this.activeTab.set(5));
+  }
+
+  getBiTempAlertProgress(temp: number): number {
+    return Math.min(100, Math.max(15, Math.round((temp / 50) * 100)));
+  }
+
+  clearBiTempAlerts(): void {
+    const activeId = this.iotTempAlert() ? this.biLatestReadingId() : null;
+    for (const alert of this.biTempAlerts()) {
+      if (alert.id !== activeId) {
+        this.dismissedBiTempAlertIds.add(alert.id);
+      }
+    }
+    this.biTempAlerts.update(list =>
+      activeId !== null ? list.filter(a => a.id === activeId) : []
+    );
+  }
+
+  private syncBiTempAlerts(readings: IotTelemetryReading[]): void {
+    const map = new Map<number, BiTempAlert>();
+    for (const existing of this.biTempAlerts()) {
+      if (!this.dismissedBiTempAlertIds.has(existing.id)) {
+        map.set(existing.id, existing);
+      }
+    }
+    for (const r of readings) {
+      if (r.temperature === null || r.temperature === undefined) continue;
+      const t = +Number(r.temperature).toFixed(1);
+      if (t < this.IOT_TEMP_ALERT_THRESHOLD) continue;
+      if (this.dismissedBiTempAlertIds.has(r.id)) continue;
+      const tsMs = this.parseIotTimestampMs(r.created_at);
+      map.set(r.id, {
+        id: r.id,
+        temperature: t,
+        humidity: r.humidity !== null && r.humidity !== undefined ? Math.round(Number(r.humidity)) : null,
+        locationCode: r.location_code || '',
+        locationName: r.location_name || '',
+        macAddress: r.mac_address || '',
+        timestamp: !isNaN(tsMs) ? new Date(tsMs) : new Date(),
+      });
+    }
+    const merged = Array.from(map.values())
+      .sort((a, b) => (b.timestamp.getTime() - a.timestamp.getTime()) || (b.id - a.id))
+      .slice(0, 30);
+
+    const prev = this.biTempAlerts();
+    const changed =
+      merged.length !== prev.length ||
+      merged.some((item, idx) => item.id !== prev[idx]?.id || item.temperature !== prev[idx]?.temperature);
+    if (changed) {
+      this.biTempAlerts.set(merged);
+    }
+  }
+
   private applyIoTReadings(readings: IotTelemetryReading[]): void {
+    this.iotInitialized.set(true);
     this.iotReadings.set(readings);
     this.iotConnected.set(true);
     this.iotError.set('');
+    this.syncBiTempAlerts(readings);
+
     const latest = readings[0];
-    if (latest) {
+    if (!latest) {
+      this.iotSecondsSinceLastReading.set(null);
       this.iotData.set({
-        temperature: latest.temperature !== null && latest.temperature !== undefined ? +Number(latest.temperature).toFixed(1) : 0,
-        humidity: latest.humidity !== null && latest.humidity !== undefined ? Math.round(Number(latest.humidity)) : 0,
-        impactAlert: !!latest.motion_detected,
-        lastUpdate: latest.created_at ? new Date(latest.created_at) : new Date(),
-        macAddress: latest.mac_address || '',
-        locationCode: latest.location_code || '',
-        locationName: latest.location_name || '',
+        temperature: null,
+        humidity: null,
+        impactAlert: false,
+        lastUpdate: null,
+        macAddress: '',
+        locationCode: '',
+        locationName: '',
       });
+      this.notifyIoTOfflineIfNeeded('No se detectan sensores activos ni lecturas recibidas.');
+      return;
+    }
+
+    const temp = latest.temperature !== null && latest.temperature !== undefined
+      ? +Number(latest.temperature).toFixed(1)
+      : null;
+    const hum = latest.humidity !== null && latest.humidity !== undefined
+      ? Math.round(Number(latest.humidity))
+      : null;
+
+    const nowMs = Date.now();
+    const latestMs = this.parseIotTimestampMs(latest.created_at);
+    const ageSec = !isNaN(latestMs) ? Math.max(0, Math.floor((nowMs - latestMs) / 1000)) : 0;
+    this.iotSecondsSinceLastReading.set(ageSec);
+    const isStale = ageSec > this.IOT_STALE_SECONDS;
+
+    // Mantener visible una detección de movimiento si ocurrió en la lectura actual o hace ≤ 15 segundos
+    const recentMotionReading = !isStale
+      ? readings.find(r => {
+          if (!this.isMotionFlagTrue(r.motion_detected)) return false;
+          const ts = this.parseIotTimestampMs(r.created_at);
+          return r.id === latest.id || (!isNaN(ts) && nowMs - ts <= 15000);
+        })
+      : undefined;
+    const motionAlert = !!recentMotionReading;
+    const locLabel = latest.location_name || latest.location_code || 'bodega';
+
+    this.iotData.set({
+      temperature: temp,
+      humidity: hum,
+      impactAlert: motionAlert,
+      lastUpdate: !isNaN(latestMs) ? new Date(latestMs) : new Date(),
+      macAddress: latest.mac_address || '',
+      locationCode: latest.location_code || '',
+      locationName: latest.location_name || '',
+    });
+
+    // 1. Alerta si el sensor dejó de enviar datos (> 30s sin lecturas nuevas)
+    if (isStale) {
+      this.notifyIoTOfflineIfNeeded(`Sensor sin datos en ${locLabel} hace ${this.formatDuration(ageSec)}.`);
+      return;
+    }
+    this.offlineAlertSent = false;
+
+    // 2. Alerta si el ESP32 responde pero algún sensor físico (temperatura/humedad) devuelve null
+    if ((temp === null || hum === null) && this.lastAlertedMissingReadingId !== latest.id) {
+      this.lastAlertedMissingReadingId = latest.id;
+      const missingParts = [temp === null ? 'temperatura' : '', hum === null ? 'humedad' : '']
+        .filter(Boolean)
+        .join(' y ');
+      this.snackBar.open(
+        `⚠️ ALERTA IoT: Sensor de ${missingParts} no detectado en ${locLabel}`,
+        'Ver IoT',
+        { duration: 6500, panelClass: ['error-snack'] }
+      ).onAction().subscribe(() => this.activeTab.set(5));
+    }
+
+    // 3. Alerta si temperatura >= 30°C
+    if (temp !== null && temp >= this.IOT_TEMP_ALERT_THRESHOLD && this.lastAlertedTempReadingId !== latest.id) {
+      this.lastAlertedTempReadingId = latest.id;
+      this.snackBar.open(
+        `🔥 ALERTA IoT: Temperatura alta (${temp}°C ≥ ${this.IOT_TEMP_ALERT_THRESHOLD}°C) en ${locLabel}`,
+        'Ver IoT',
+        { duration: 6000, panelClass: ['error-snack'] }
+      ).onAction().subscribe(() => this.activeTab.set(5));
+    }
+
+    // 4. Alerta si se detecta movimiento
+    if (recentMotionReading && this.lastAlertedMotionReadingId !== recentMotionReading.id) {
+      this.lastAlertedMotionReadingId = recentMotionReading.id;
+      const mLoc = recentMotionReading.location_name || recentMotionReading.location_code || locLabel;
+      this.snackBar.open(
+        `🚨 ALERTA IoT: Movimiento detectado en ${mLoc}`,
+        'Ver IoT',
+        { duration: 6000, panelClass: ['error-snack'] }
+      ).onAction().subscribe(() => this.activeTab.set(5));
     }
   }
 
   loadIoTTelemetry(): void {
     this.iotLoading.set(true);
-    this.iotService.getLatest(20).subscribe({
+    this.iotService.getLatest(50).subscribe({
       next: readings => {
         this.applyIoTReadings(readings);
         this.iotLoading.set(false);
       },
       error: () => {
+        this.iotInitialized.set(true);
         this.iotConnected.set(false);
         this.iotError.set('No se pudo conectar con el servicio de Telemetría IoT.');
         this.iotLoading.set(false);
+        this.notifyIoTOfflineIfNeeded('Sin conexión con el servicio de Telemetría IoT.');
       },
     });
   }
 
   private startIoTPolling(): void {
     this.iotLoading.set(true);
-    this.iotPollSub = interval(10000).pipe(
+    this.iotPollSub = interval(3000).pipe(
       startWith(0),
       switchMap(() =>
-        this.iotService.getLatest(20).pipe(
+        this.iotService.getLatest(50).pipe(
           catchError(() => {
+            this.iotInitialized.set(true);
             this.iotConnected.set(false);
             this.iotError.set('No se pudo conectar con el servicio de Telemetría IoT.');
             this.iotLoading.set(false);
+            this.notifyIoTOfflineIfNeeded('Sin conexión con el servicio de Telemetría IoT.');
             return of(null);
           })
         )

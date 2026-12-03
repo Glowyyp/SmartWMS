@@ -48,10 +48,19 @@
       </button>
       <button class="nav-item" [class.active]="activeTab() === 4" (click)="activeTab.set(4)">
         <mat-icon>insights</mat-icon><span>BI / Métricas</span>
+        @if (iotTempAlert()) {
+          <span class="nav-badge danger"
+            [matTooltip]="'Alerta de temperatura activa (' + iotData().temperature + '°C)'"
+            matTooltipClass="wms-tooltip">!</span>
+        } @else if (biTempAlertCount() > 0) {
+          <span class="nav-badge danger"
+            [matTooltip]="biTempAlertCount() + ' alerta(s) de temperatura registradas'"
+            matTooltipClass="wms-tooltip">{{ biTempAlertCount() }}</span>
+        }
       </button>
       <button class="nav-item" [class.active]="activeTab() === 5" (click)="activeTab.set(5)">
         <mat-icon>sensors</mat-icon><span>Telemetría IoT</span>
-        @if (iotData().impactAlert) {
+        @if (iotHasAnyAlert()) {
           <span class="nav-badge danger">!</span>
         }
       </button>
@@ -2333,9 +2342,25 @@
     @if (activeTab() === 4) {
       <section class="panel-section">
         <div class="section-header">
-          <h1 class="section-title">Business Intelligence</h1>
-          <p class="section-subtitle">Lead Time y alertas predictivas de stock</p>
+          <div>
+            <h1 class="section-title">Business Intelligence</h1>
+            <p class="section-subtitle">Lead Time, alertas predictivas de stock y alertas térmicas IoT</p>
+          </div>
         </div>
+
+        @if (iotTempAlert()) {
+          <div class="impact-alert clickable-card" id="bi-temp-alert-banner" (click)="activeTab.set(5)">
+            <mat-icon>thermostat</mat-icon>
+            <div>
+              <strong>ALERTA ACTIVA DE TEMPERATURA ({{ iotData().temperature }}°C ≥ {{ IOT_TEMP_ALERT_THRESHOLD }}°C)</strong>
+              <p>
+                Temperatura crítica detectada en {{ iotData().locationName || iotData().locationCode || 'bodega' }}
+                @if (iotData().macAddress) { (MAC: {{ iotData().macAddress }}) }. Haz clic para abrir Telemetría IoT.
+              </p>
+            </div>
+          </div>
+        }
+
         <div class="bi-grid">
           <div class="bi-card bi-card--primary">
             <mat-icon>timer</mat-icon>
@@ -2367,6 +2392,23 @@
             <p class="bi-value">{{ pendingWoCount() }}</p>
             <p class="bi-subtitle">Pedidos de bodega sin despachar</p>
           </div>
+          <div class="bi-card clickable-card" id="bi-card-temp-alerts"
+            [class.bi-card--danger]="iotTempAlert() || biTempAlertCount() > 0"
+            [class.bi-card--success]="!iotTempAlert() && biTempAlertCount() === 0"
+            (click)="activeTab.set(5)">
+            <mat-icon>{{ iotTempAlert() ? 'local_fire_department' : 'thermostat' }}</mat-icon>
+            <h3>Alertas de Temperatura</h3>
+            <p class="bi-value">{{ biTempAlertCount() }}</p>
+            <p class="bi-subtitle">
+              @if (iotTempAlert()) {
+                ACTIVA: {{ iotData().temperature }}°C · Umbral ≥ {{ IOT_TEMP_ALERT_THRESHOLD }}°C
+              } @else if (iotData().temperature !== null && !iotSensorOffline()) {
+                Actual: {{ iotData().temperature }}°C · Umbral ≥ {{ IOT_TEMP_ALERT_THRESHOLD }}°C
+              } @else {
+                US-IOT-01 · Umbral crítico ≥ {{ IOT_TEMP_ALERT_THRESHOLD }}°C
+              }
+            </p>
+          </div>
           <div class="bi-card bi-card--purple clickable-card" (click)="activeTab.set(2); loadActivityOverview()">
             <mat-icon>group</mat-icon>
             <h3>Usuarios y Actividad</h3>
@@ -2379,6 +2421,63 @@
             </p>
           </div>
         </div>
+
+        <div class="stock-alert-section" id="bi-temp-alerts-section" style="margin-bottom: 28px;">
+          <div class="section-header" style="margin-bottom: 12px;">
+            <h2 class="subsection-title" style="margin: 0;">
+              Alertas de Temperatura IoT (≥ {{ IOT_TEMP_ALERT_THRESHOLD }}°C)
+              @if (biTempAlertCount() > 0) {
+                <span class="section-subtitle" style="margin-left: 8px; font-weight: 400;">
+                  ({{ biTempAlertCount() }} registradas
+                  @if (biTempAlertMax() !== null) { · Máx: {{ biTempAlertMax() | number:'1.1-1' }}°C })
+                </span>
+              }
+            </h2>
+            <div class="header-actions">
+              <button mat-stroked-button type="button" (click)="activeTab.set(5)">
+                <mat-icon>sensors</mat-icon> Ver Telemetría IoT
+              </button>
+              @if (biClearableTempAlertsCount() > 0) {
+                <button mat-stroked-button type="button" id="btn-clear-bi-temp-alerts" (click)="clearBiTempAlerts()">
+                  <mat-icon>delete_sweep</mat-icon> Limpiar historial
+                </button>
+              }
+            </div>
+          </div>
+          <div class="stock-alerts">
+            @for (a of biTempAlerts(); track a.id) {
+              <div class="stock-alert-row critical">
+                <mat-icon>thermostat</mat-icon>
+                <div class="stock-alert-info">
+                  <span class="alert-sku">{{ a.locationCode || 'BODEGA' }}@if (a.macAddress) { · {{ a.macAddress }} }</span>
+                  <span class="alert-name">
+                    Alerta de Temperatura Alta en {{ a.locationName || a.locationCode || 'bodega' }}
+                    · {{ a.timestamp | date:'dd/MM/yyyy HH:mm:ss' }}
+                  </span>
+                </div>
+                <span class="status-chip chip-danger">
+                  {{ iotTempAlert() && a.id === biLatestReadingId() ? 'ACTIVA AHORA' : 'ALERTA ≥ ' + IOT_TEMP_ALERT_THRESHOLD + '°C' }}
+                </span>
+                <span class="alert-qty">
+                  {{ a.temperature | number:'1.1-1' }}°C
+                  @if (a.humidity !== null) { · Hum: {{ a.humidity }}% }
+                </span>
+                <mat-progress-bar mode="determinate"
+                  [value]="getBiTempAlertProgress(a.temperature)"
+                  color="warn"
+                  class="alert-bar">
+                </mat-progress-bar>
+              </div>
+            }
+            @if (biTempAlertCount() === 0) {
+              <div class="all-ok">
+                <mat-icon>check_circle</mat-icon>
+                <p>Sin alertas de temperatura (todas las lecturas recientes están bajo {{ IOT_TEMP_ALERT_THRESHOLD }}°C)</p>
+              </div>
+            }
+          </div>
+        </div>
+
         <div class="stock-alert-section">
           <h2 class="subsection-title">
             Alertas Predictivas de Stock
@@ -2439,8 +2538,14 @@
             </p>
           </div>
           <div class="header-actions">
-            <span class="status-chip" [ngClass]="iotConnected() ? 'chip-success' : 'chip-danger'">
-              {{ iotConnected() ? '● En vivo (10s)' : '● Sin conexión' }}
+            <span class="status-chip" [ngClass]="iotSensorOffline() ? 'chip-danger' : (iotMissingHardwareAlert() ? 'chip-warning' : 'chip-success')">
+              @if (iotSensorOffline()) {
+                ● Sin señal / Desconectado
+              } @else if (iotMissingHardwareAlert()) {
+                ● Sensor con fallo
+              } @else {
+                ● En vivo (3s)
+              }
             </span>
             <button mat-stroked-button type="button" (click)="loadIoTTelemetry()" [disabled]="iotLoading()">
               <mat-icon>refresh</mat-icon> Actualizar
@@ -2449,17 +2554,54 @@
         </div>
 
         @if (iotLoading()) { <mat-progress-bar mode="indeterminate"></mat-progress-bar> }
-        @if (iotError()) {
-          <div class="error-banner"><mat-icon>error_outline</mat-icon> {{ iotError() }}</div>
+
+        @if (iotSensorOffline()) {
+          <div class="impact-alert" id="iot-offline-alert-banner">
+            <mat-icon>sensors_off</mat-icon>
+            <div>
+              <strong>ALERTA: SENSOR NO DETECTADO O SIN RECEPCIÓN DE DATOS</strong>
+              <p>{{ getIotOfflineReason() }}</p>
+            </div>
+          </div>
+        }
+
+        @if (iotMissingHardwareAlert()) {
+          <div class="impact-alert" id="iot-missing-hw-alert-banner">
+            <mat-icon>warning_amber</mat-icon>
+            <div>
+              <strong>ALERTA: FALLO DE LECTURA EN SENSOR FÍSICO</strong>
+              <p>
+                El dispositivo responde pero no entrega datos válidos de
+                @if (iotTempSensorMissing() && iotHumiditySensorMissing()) { temperatura ni humedad }
+                @else if (iotTempSensorMissing()) { temperatura }
+                @else { humedad }
+                en {{ iotData().locationName || iotData().locationCode || 'bodega' }}. Revisa la conexión del sensor.
+              </p>
+            </div>
+          </div>
+        }
+
+        @if (iotTempAlert()) {
+          <div class="impact-alert" id="iot-temp-alert-banner">
+            <mat-icon>thermostat</mat-icon>
+            <div>
+              <strong>ALERTA DE TEMPERATURA ALTA ({{ iotData().temperature }}°C)</strong>
+              <p>
+                Se alcanzó o superó el umbral crítico de {{ IOT_TEMP_ALERT_THRESHOLD }}°C en
+                {{ iotData().locationName || iotData().locationCode || 'bodega' }}
+                @if (iotData().macAddress) { (MAC: {{ iotData().macAddress }}) }. Revisión inmediata requerida. (US-IOT-01)
+              </p>
+            </div>
+          </div>
         }
 
         @if (iotData().impactAlert) {
-          <div class="impact-alert">
+          <div class="impact-alert" id="iot-motion-alert-banner">
             <mat-icon>vibration</mat-icon>
             <div>
-              <strong>ALERTA DE MOVIMIENTO / IMPACTO DETECTADA</strong>
+              <strong>ALERTA DE MOVIMIENTO DETECTADO</strong>
               <p>
-                Sensor activado en {{ iotData().locationName || iotData().locationCode || 'bodega' }}
+                Sensor de movimiento activado en {{ iotData().locationName || iotData().locationCode || 'bodega' }}
                 @if (iotData().macAddress) { (MAC: {{ iotData().macAddress }}) }. Revisión requerida. (US-IOT-02)
               </p>
             </div>
@@ -2467,36 +2609,76 @@
         }
 
         <div class="iot-grid">
-          <div class="iot-card" [class.warning]="iotData().temperature > 25">
+          <div class="iot-card"
+            [class.alert]="iotSensorOffline() || iotTempSensorMissing() || iotTempAlert()"
+            [class.warning]="!iotSensorOffline() && !iotTempSensorMissing() && !iotTempAlert() && (iotData().temperature ?? 0) >= 27">
             <mat-icon class="iot-icon">thermostat</mat-icon>
             <h3>Temperatura</h3>
-            <p class="iot-value">{{ iotData().temperature }}°C</p>
-            <p class="iot-threshold">Umbral máx: 25°C (US-IOT-01)</p>
-            <mat-progress-bar mode="determinate" [value]="(iotData().temperature / 40) * 100"
-              [color]="iotData().temperature > 25 ? 'warn' : 'primary'">
+            <p class="iot-value">
+              @if (iotSensorOffline() || iotTempSensorMissing()) {
+                SIN SEÑAL
+              } @else {
+                {{ iotData().temperature }}°C
+              }
+            </p>
+            <p class="iot-threshold">
+              @if (iotSensorOffline() || iotTempSensorMissing()) {
+                ⚠️ Sin lectura de temperatura
+              } @else if (iotTempAlert()) {
+                🔥 ALERTA: ≥ {{ IOT_TEMP_ALERT_THRESHOLD }}°C
+              } @else {
+                Umbral alerta: {{ IOT_TEMP_ALERT_THRESHOLD }}°C (US-IOT-01)
+              }
+            </p>
+            <mat-progress-bar mode="determinate"
+              [value]="iotSensorOffline() || iotTempSensorMissing() ? 0 : ((iotData().temperature ?? 0) / 40) * 100"
+              [color]="iotSensorOffline() || iotTempSensorMissing() || iotTempAlert() ? 'warn' : 'primary'">
             </mat-progress-bar>
           </div>
-          <div class="iot-card" [class.warning]="iotData().humidity > 75">
+          <div class="iot-card"
+            [class.alert]="iotSensorOffline() || iotHumiditySensorMissing()"
+            [class.warning]="!iotSensorOffline() && !iotHumiditySensorMissing() && (iotData().humidity ?? 0) > 75">
             <mat-icon class="iot-icon">water_drop</mat-icon>
             <h3>Humedad</h3>
-            <p class="iot-value">{{ iotData().humidity }}%</p>
-            <p class="iot-threshold">Umbral máx: 75% (US-IOT-01)</p>
-            <mat-progress-bar mode="determinate" [value]="iotData().humidity"
-              [color]="iotData().humidity > 75 ? 'warn' : 'primary'">
+            <p class="iot-value">
+              @if (iotSensorOffline() || iotHumiditySensorMissing()) {
+                SIN SEÑAL
+              } @else {
+                {{ iotData().humidity }}%
+              }
+            </p>
+            <p class="iot-threshold">
+              @if (iotSensorOffline() || iotHumiditySensorMissing()) {
+                ⚠️ Sin lectura de humedad
+              } @else {
+                Umbral máx: 75% (US-IOT-01)
+              }
+            </p>
+            <mat-progress-bar mode="determinate"
+              [value]="iotSensorOffline() || iotHumiditySensorMissing() ? 0 : (iotData().humidity ?? 0)"
+              [color]="iotSensorOffline() || iotHumiditySensorMissing() || (iotData().humidity ?? 0) > 75 ? 'warn' : 'primary'">
             </mat-progress-bar>
           </div>
-          <div class="iot-card" [class.alert]="iotData().impactAlert">
+          <div class="iot-card" [class.alert]="iotSensorOffline() || iotData().impactAlert">
             <mat-icon class="iot-icon">vibration</mat-icon>
-            <h3>Sensor de Movimiento / Impacto</h3>
-            <p class="iot-value">{{ iotData().impactAlert ? 'ALERTA' : 'Normal' }}</p>
-            <p class="iot-threshold">{{ iotData().locationName || 'Zona monitoreada' }} (US-IOT-02)</p>
+            <h3>Sensor de Movimiento</h3>
+            <p class="iot-value">
+              @if (iotSensorOffline()) {
+                SIN SEÑAL
+              } @else {
+                {{ iotData().impactAlert ? 'MOVIMIENTO DETECTADO' : 'Normal' }}
+              }
+            </p>
+            <p class="iot-threshold">
+              {{ iotSensorOffline() ? '⚠️ Sin datos recientes del sensor' : (iotData().locationName || 'Zona monitoreada') + ' (US-IOT-02)' }}
+            </p>
           </div>
         </div>
 
         <!-- Historial reciente de lecturas reales desde Cloud Run smartwms-iot -->
         <div class="activity-table-section" style="margin-top: 24px;">
           <div class="layout-block-header">
-            <h2 class="subsection-title"><mat-icon>sensors</mat-icon> Últimas lecturas del sensor ({{ iotReadings().length }})</h2>
+            <h2 class="subsection-title"><mat-icon>sensors</mat-icon> Últimas lecturas del sensor ({{ recentIotReadings().length }})</h2>
           </div>
           <div class="table-card">
             <table class="wms-table native-table compact-table">
@@ -2507,11 +2689,11 @@
                   <th>Sensor (MAC)</th>
                   <th>Temperatura</th>
                   <th>Humedad</th>
-                  <th>Movimiento / Impacto</th>
+                  <th>Movimiento</th>
                 </tr>
               </thead>
               <tbody>
-                @for (r of iotReadings(); track r.id) {
+                @for (r of recentIotReadings(); track r.id) {
                   <tr class="table-row">
                     <td><code class="mono">{{ r.created_at | date:'dd/MM/yyyy HH:mm:ss' }}</code></td>
                     <td>
@@ -2524,9 +2706,12 @@
                     </td>
                     <td><code class="mono">{{ r.mac_address }}</code></td>
                     <td>
-                      <strong [class.critical-text]="(r.temperature ?? 0) > 25">
+                      <strong [class.critical-text]="(r.temperature ?? 0) >= IOT_TEMP_ALERT_THRESHOLD">
                         {{ r.temperature !== null ? (r.temperature | number:'1.1-1') + '°C' : '—' }}
                       </strong>
+                      @if ((r.temperature ?? 0) >= IOT_TEMP_ALERT_THRESHOLD) {
+                        <span class="status-chip chip-danger" style="margin-left: 6px;">ALERTA ≥ 30°C</span>
+                      }
                     </td>
                     <td>
                       <strong [class.critical-text]="(r.humidity ?? 0) > 75">
@@ -2535,7 +2720,7 @@
                     </td>
                     <td>
                       <span class="status-chip" [ngClass]="r.motion_detected ? 'chip-danger' : 'chip-success'">
-                        {{ r.motion_detected ? 'ALERTA' : 'Normal' }}
+                        {{ r.motion_detected ? 'MOVIMIENTO' : 'Normal' }}
                       </span>
                     </td>
                   </tr>
